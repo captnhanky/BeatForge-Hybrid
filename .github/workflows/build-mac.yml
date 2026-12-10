@@ -1,0 +1,29 @@
+name: macOS Universal VST3
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure Universal 2
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+      - name: Build
+        run: cmake --build build --config Release --parallel 3
+      - name: Package VST3
+        shell: bash
+        run: |
+          set -euo pipefail
+          VST3=$(find build -type d -name 'BeatForge.vst3' -print -quit)
+          test -n "$VST3"
+          mkdir -p pkgroot/Library/Audio/Plug-Ins/VST3
+          ditto "$VST3" pkgroot/Library/Audio/Plug-Ins/VST3/BeatForge.vst3
+          pkgbuild --root pkgroot --identifier com.captnhanky.beatforge --version 0.1.0 --install-location / BeatForge_Universal.pkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BeatForge-Universal-macOS
+          path: BeatForge_Universal.pkg
