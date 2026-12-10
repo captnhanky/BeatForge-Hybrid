@@ -99,6 +99,8 @@ public:
             out.setSample(1, i, (float)std::tanh(right));
         }
     }
+    void setCopeland(float amount) { const juce::ScopedLock sl(lock); copeland = juce::jlimit(0.0f, 1.0f, amount); }
+    float getCopeland() const { const juce::ScopedLock sl(lock); return copeland; }
     void generate(int style) {
         const juce::ScopedLock sl(lock);
         styleIndex = juce::jlimit(0, 3, style);
@@ -115,6 +117,9 @@ public:
         for (int s = 0; s < steps; ++s) {
             if (random.nextFloat() < 0.14f) pattern[3][(size_t)s] = !pattern[3][(size_t)s];
             if (random.nextFloat() < 0.09f) pattern[0][(size_t)s] = true;
+            if (random.nextFloat() < copeland * 0.45f) pattern[3][(size_t)s] = true;
+            if (random.nextFloat() < copeland * 0.24f) pattern[3][(size_t)s] = false;
+            if (s % 4 == 2 && random.nextFloat() < copeland * 0.6f) pattern[4][(size_t)s] = true;
         }
     }
     void toggle(int track, int step) {
@@ -169,6 +174,7 @@ public:
         juce::ValueTree root("BeatForge");
         const juce::ScopedLock sl(lock);
         root.setProperty("style", styleIndex, nullptr);
+        root.setProperty("copeland", copeland, nullptr);
         for (int t = 0; t < tracks; ++t) {
             juce::ValueTree lane("Lane");
             lane.setProperty("level", levels[(size_t)t], nullptr);
@@ -188,6 +194,7 @@ public:
         if (!tree.isValid() || tree.getType() != juce::Identifier("BeatForge")) return;
         const juce::ScopedLock sl(lock);
         styleIndex = (int)tree.getProperty("style", 0);
+        copeland = (float)tree.getProperty("copeland", 0.0);
         for (int t = 0; t < juce::jmin(tracks, tree.getNumChildren()); ++t) {
             auto lane = tree.getChild(t);
             levels[(size_t)t] = (float)lane.getProperty("level", 0.8);
@@ -219,6 +226,7 @@ private:
     std::array<juce::String, tracks> samplePaths;
     std::array<Voice, 32> voices {};
     size_t nextVoice = 0;
+    float copeland = 0.0f;
     double sampleRate = 44100;
     int lastStep = -1;
     juce::Random random;
@@ -240,6 +248,10 @@ public:
         addAndMakeVisible(generate);
         generate.setButtonText("GENERATE");
         generate.onClick = [this] { processor.generate(style.getSelectedId() - 1); refresh(); };
+        addAndMakeVisible(copelandLabel);
+        copelandLabel.setText("COPELAND CHAOS", juce::dontSendNotification);
+        copelandLabel.setColour(juce::Label::textColourId, juce::Colours::orange);
+        setupSlider(copelandKnob, processor.getCopeland(), 0.0, 1.0, [this](double v){ processor.setCopeland((float)v); });
         addAndMakeVisible(exportButton);
         exportButton.setButtonText("EXPORT MIDI");
         exportButton.onClick = [this] {
@@ -282,6 +294,8 @@ public:
     }
     void resized() override {
         title.setBounds(22, 18, 330, 45);
+        copelandLabel.setBounds(20, 72, 155, 28);
+        copelandKnob.setBounds(177, 69, 45, 37);
         style.setBounds(430, 25, 145, 30);
         generate.setBounds(595, 25, 150, 30);
         exportButton.setBounds(765, 25, 175, 30);
@@ -321,7 +335,8 @@ private:
         }
     }
     BeatForgeProcessor& processor;
-    juce::Label title;
+    juce::Label title, copelandLabel;
+    juce::Slider copelandKnob;
     juce::ComboBox style;
     juce::TextButton generate, exportButton;
     std::array<Lane, tracks> lanes;
