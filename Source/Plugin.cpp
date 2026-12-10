@@ -27,7 +27,16 @@ public:
     const juce::String getProgramName(int) override { return {}; }
     void changeProgramName(int, const juce::String&) override {}
     bool hasEditor() const override { return true; }
-    void prepareToPlay(double sr, int) override { sampleRate = sr; lastStep = -1; for (auto& v : voices) v.active = false; }
+    void prepareToPlay(double sr, int) override {
+        sampleRate = sr; lastStep = -1;
+        for (auto& v : voices) v.active = false;
+        const juce::ScopedLock sl(lock);
+        delayL.assign((size_t)(sr * 2.0) + 1, 0.0f);
+        delayR.assign((size_t)(sr * 2.0) + 1, 0.0f);
+        delayWrite = 0;
+        delayFilterL = delayFilterR = 0.0f;
+        flutterPhase = 0.0;
+    }
     void releaseResources() override {}
     bool isBusesLayoutSupported(const BusesLayout& l) const override {
         return l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
@@ -64,7 +73,7 @@ public:
                     for (int t = 0; t < tracks; ++t) if (pattern[(size_t)t][(size_t)step]) trigger(t);
                 }
             } else lastStep = -1;
-            double left = 0.0, right = 0.0;
+            double left = 0.0, right = 0.0, hatL = 0.0, hatR = 0.0;
             for (auto& v : voices) {
                 if (!v.active) continue;
                 const int t = v.track;
@@ -90,15 +99,39 @@ public:
                 const double envelope = std::exp(-v.age / (sampleRate * decaySeconds));
                 const double gain = levels[(size_t)t] * envelope * 0.55;
                 const double pan = pans[(size_t)t];
-                left += value * gain * std::sqrt((1.0 - pan) * 0.5);
-                right += value * gain * std::sqrt((1.0 + pan) * 0.5);
+                const double l = value * gain * std::sqrt((1.0 - pan) * 0.5);
+                const double r = value * gain * std::sqrt((1.0 + pan) * 0.5);
+                left += l; right += r;
+                if (t == 3 || t == 4) { hatL += l; hatR += r; }
                 ++v.age;
                 if (envelope < 0.001 || v.age > sampleRate * 4.0) v.active = false;
+            }
+            if (!delayL.empty()) {
+                const double baseSamples = sampleRate * 60.0 / bpm * (delayDivision == 0 ? 0.25 : delayDivision == 1 ? 0.5 : 0.75);
+                flutterPhase += 2.0 * pi * 0.8 / sampleRate;
+                if (flutterPhase > 2.0 * pi) flutterPhase -= 2.0 * pi;
+                const double wobble = std::sin(flutterPhase) * wow * sampleRate * 0.0025;
+                const size_t size = delayL.size();
+                const size_t offset = (size_t)juce::jlimit(1.0, (double)size - 1.0, baseSamples + wobble);
+                const size_t read = (delayWrite + size - offset) % size;
+                const float echoL = delayL[read], echoR = delayR[read];
+                delayFilterL += (echoL - delayFilterL) * (1.0f - age * 0.88f);
+                delayFilterR += (echoR - delayFilterR) * (1.0f - age * 0.88f);
+                delayL[delayWrite] = (float)hatL + delayFilterL * feedback;
+                delayR[delayWrite] = (float)hatR + delayFilterR * feedback;
+                delayWrite = (delayWrite + 1) % size;
+                left += delayFilterL * echoMix;
+                right += delayFilterR * echoMix;
             }
             out.setSample(0, i, (float)std::tanh(left));
             out.setSample(1, i, (float)std::tanh(right));
         }
     }
+    void setEchoMix(float v) { const juce::ScopedLock sl(lock); echoMix = juce::jlimit(0.0f, 1.0f, v); }
+    void setEchoFeedback(float v) { const juce::ScopedLock sl(lock); feedback = juce::jlimit(0.0f, 0.85f, v); }
+    void setEchoAge(float v) { const juce::ScopedLock sl(lock); age = juce::jlimit(0.0f, 1.0f, v); }
+    void setEchoWow(float v) { const juce::ScopedLock sl(lock); wow = juce::jlimit(0.0f, 1.0f, v); }
+    void setEchoDivision(int v) { const juce::ScopedLock sl(lock); delayDivision = juce::jlimit(0, 2, v); }
     void setCopeland(float amount) { const juce::ScopedLock sl(lock); copeland = juce::jlimit(0.0f, 1.0f, amount); }
     float getCopeland() const { const juce::ScopedLock sl(lock); return copeland; }
     void generate(int style) {
@@ -175,6 +208,11 @@ public:
         const juce::ScopedLock sl(lock);
         root.setProperty("style", styleIndex, nullptr);
         root.setProperty("copeland", copeland, nullptr);
+        root.setProperty("echoMix", echoMix, nullptr);
+        root.setProperty("feedback", feedback, nullptr);
+        root.setProperty("age", age, nullptr);
+        root.setProperty("wow", wow, nullptr);
+        root.setProperty("delayDivision", delayDivision, nullptr);
         for (int t = 0; t < tracks; ++t) {
             juce::ValueTree lane("Lane");
             lane.setProperty("level", levels[(size_t)t], nullptr);
@@ -195,6 +233,11 @@ public:
         const juce::ScopedLock sl(lock);
         styleIndex = (int)tree.getProperty("style", 0);
         copeland = (float)tree.getProperty("copeland", 0.0);
+        echoMix = (float)tree.getProperty("echoMix", 0.3);
+        feedback = (float)tree.getProperty("feedback", 0.4);
+        age = (float)tree.getProperty("age", 0.5);
+        wow = (float)tree.getProperty("wow", 0.2);
+        delayDivision = (int)tree.getProperty("delayDivision", 1);
         for (int t = 0; t < juce::jmin(tracks, tree.getNumChildren()); ++t) {
             auto lane = tree.getChild(t);
             levels[(size_t)t] = (float)lane.getProperty("level", 0.8);
@@ -226,7 +269,12 @@ private:
     std::array<juce::String, tracks> samplePaths;
     std::array<Voice, 32> voices {};
     size_t nextVoice = 0;
-    float copeland = 0.0f;
+    float copeland = 0.0f, echoMix = 0.3f, feedback = 0.4f, age = 0.5f, wow = 0.2f;
+    int delayDivision = 1;
+    std::vector<float> delayL, delayR;
+    size_t delayWrite = 0;
+    float delayFilterL = 0.0f, delayFilterR = 0.0f;
+    double flutterPhase = 0.0;
     double sampleRate = 44100;
     int lastStep = -1;
     juce::Random random;
@@ -236,7 +284,7 @@ private:
 class BeatForgeEditor final : public juce::AudioProcessorEditor {
 public:
     explicit BeatForgeEditor(BeatForgeProcessor& p) : juce::AudioProcessorEditor(p), processor(p) {
-        setSize(980, 530);
+        setSize(980, 585);
         addAndMakeVisible(title);
         title.setText("BEATFORGE HYBRID", juce::dontSendNotification);
         title.setFont(juce::Font(juce::FontOptions(27.0f, juce::Font::bold)));
@@ -252,6 +300,17 @@ public:
         copelandLabel.setText("COPELAND CHAOS", juce::dontSendNotification);
         copelandLabel.setColour(juce::Label::textColourId, juce::Colours::orange);
         setupSlider(copelandKnob, processor.getCopeland(), 0.0, 1.0, [this](double v){ processor.setCopeland((float)v); });
+        addAndMakeVisible(echoLabel);
+        echoLabel.setText("HAT TAPE ECHO", juce::dontSendNotification);
+        echoLabel.setColour(juce::Label::textColourId, juce::Colours::orange);
+        setupSlider(mixKnob, 0.3, 0.0, 1.0, [this](double v){ processor.setEchoMix((float)v); });
+        setupSlider(feedbackKnob, 0.4, 0.0, 0.85, [this](double v){ processor.setEchoFeedback((float)v); });
+        setupSlider(ageKnob, 0.5, 0.0, 1.0, [this](double v){ processor.setEchoAge((float)v); });
+        setupSlider(wowKnob, 0.2, 0.0, 1.0, [this](double v){ processor.setEchoWow((float)v); });
+        addAndMakeVisible(division);
+        division.addItemList({"1/16", "1/8", "Dotted 1/8"}, 1);
+        division.setSelectedId(2, juce::dontSendNotification);
+        division.onChange = [this]{ processor.setEchoDivision(division.getSelectedId() - 1); };
         addAndMakeVisible(exportButton);
         exportButton.setButtonText("EXPORT MIDI");
         exportButton.onClick = [this] {
@@ -290,17 +349,27 @@ public:
         g.drawText("VOL", 764, 92, 48, 20, juce::Justification::centred);
         g.drawText("DECAY", 820, 92, 58, 20, juce::Justification::centred);
         g.drawText("PAN", 886, 92, 48, 20, juce::Justification::centred);
-        g.drawText("Press play in Ableton to hear your pattern. Load your own samples or use built-in synthesized drums.", 22, 490, 920, 25, juce::Justification::left);
+        g.drawText("MIX", 350, 78, 45, 20, juce::Justification::centred);
+        g.drawText("FEEDBACK", 408, 78, 75, 20, juce::Justification::centred);
+        g.drawText("AGE", 492, 78, 45, 20, juce::Justification::centred);
+        g.drawText("WOW", 550, 78, 45, 20, juce::Justification::centred);
+        g.drawText("Press play in Ableton. Load WAV/AIFF or use built-in drums. Tape echo processes hats only.", 22, 535, 920, 25, juce::Justification::left);
     }
     void resized() override {
         title.setBounds(22, 18, 330, 45);
         copelandLabel.setBounds(20, 72, 155, 28);
         copelandKnob.setBounds(177, 69, 45, 37);
+        echoLabel.setBounds(232, 72, 120, 28);
+        mixKnob.setBounds(350, 98, 45, 32);
+        feedbackKnob.setBounds(424, 98, 45, 32);
+        ageKnob.setBounds(492, 98, 45, 32);
+        wowKnob.setBounds(550, 98, 45, 32);
+        division.setBounds(610, 85, 125, 28);
         style.setBounds(430, 25, 145, 30);
         generate.setBounds(595, 25, 150, 30);
         exportButton.setBounds(765, 25, 175, 30);
         for (int t = 0; t < tracks; ++t) {
-            const int y = 116 + t * 58;
+            const int y = 154 + t * 58;
             auto& lane = lanes[(size_t)t];
             lane.name.setBounds(20, y, 92, 32);
             for (int s = 0; s < steps; ++s) lane.buttons[(size_t)s].setBounds(118 + s * 38, y + 3, 32, 29);
@@ -335,7 +404,9 @@ private:
         }
     }
     BeatForgeProcessor& processor;
-    juce::Label title, copelandLabel;
+    juce::Label title, copelandLabel, echoLabel;
+    juce::Slider mixKnob, feedbackKnob, ageKnob, wowKnob;
+    juce::ComboBox division;
     juce::Slider copelandKnob;
     juce::ComboBox style;
     juce::TextButton generate, exportButton;
