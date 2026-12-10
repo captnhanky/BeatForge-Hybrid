@@ -297,9 +297,20 @@ public:
         generate.setButtonText("GENERATE");
         generate.onClick = [this] { processor.generate(style.getSelectedId() - 1); refresh(); };
         addAndMakeVisible(copelandLabel);
-        copelandLabel.setText("COPELAND CHAOS", juce::dontSendNotification);
+        copelandLabel.setText("PHIL RUDD  ←  HAT GROOVE  →  STEWART COPELAND", juce::dontSendNotification);
         copelandLabel.setColour(juce::Label::textColourId, juce::Colours::orange);
-        setupSlider(copelandKnob, processor.getCopeland(), 0.0, 1.0, [this](double v){ processor.setCopeland((float)v); });
+        addAndMakeVisible(copelandKnob);
+        copelandKnob.setSliderStyle(juce::Slider::LinearHorizontal);
+        copelandKnob.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+        copelandKnob.setRange(0.0, 1.0, 0.01);
+        copelandKnob.setValue(processor.getCopeland(), juce::dontSendNotification);
+        copelandKnob.onValueChange = [this] {
+            processor.setCopeland((float)copelandKnob.getValue());
+            processor.setEchoMix((float)(0.05 + copelandKnob.getValue() * 0.45));
+            processor.setEchoFeedback((float)(0.15 + copelandKnob.getValue() * 0.45));
+            processor.generate(style.getSelectedId() - 1);
+            refresh();
+        };
         addAndMakeVisible(echoLabel);
         echoLabel.setText("HAT TAPE ECHO", juce::dontSendNotification);
         echoLabel.setColour(juce::Label::textColourId, juce::Colours::orange);
@@ -357,8 +368,8 @@ public:
     }
     void resized() override {
         title.setBounds(22, 18, 330, 45);
-        copelandLabel.setBounds(20, 72, 155, 28);
-        copelandKnob.setBounds(177, 69, 45, 37);
+        copelandLabel.setBounds(20, 67, 315, 22);
+        copelandKnob.setBounds(20, 91, 310, 28);
         echoLabel.setBounds(232, 72, 120, 28);
         mixKnob.setBounds(350, 98, 45, 32);
         feedbackKnob.setBounds(424, 98, 45, 32);
