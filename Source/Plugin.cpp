@@ -593,7 +593,7 @@ public:
         g.drawText("PAN", 1100, 262, 65, 20, juce::Justification::centred);
         g.setColour(ivory);
         g.drawText("DROP WAV / AIFF  |  CMD + STEP = ACCENT  |  LIVE MIDI: CH 10", 35, 665, 1120, 23, juce::Justification::left);
-        g.drawText("MOD FX", 790, 78, 100, 18, juce::Justification::centred);
+
     }
     void resized() override {
         auto scaled = [](juce::Component& c, int x, int y, int w, int h) {
@@ -610,24 +610,24 @@ public:
         scaled(copelandKnob,38, 180, 345, 32);
         scaled(variationLabel,408, 145, 330, 23);
         scaled(variationKnob,409, 180, 327, 32);
-        scaled(echoLabel,783, 128, 365, 23);
+        scaled(echoLabel,785, 136, 365, 23);
         scaled(mixKnob,795, 178, 52, 52);
         scaled(feedbackKnob,890, 178, 52, 52);
         scaled(ageKnob,985, 178, 52, 52);
         scaled(wowKnob,1080, 178, 52, 52);
         scaled(division,592, 82, 160, 32);
-        scaled(modulationLabel, 774, 75, 120, 23);
-        scaled(modulation, 780, 99, 150, 30);
-        scaled(modDepth, 953, 92, 54, 35);
+        scaled(modulationLabel, 805, 68, 160, 23);
+        scaled(modulation, 805, 94, 150, 34);
+        scaled(modDepth, 975, 89, 72, 43);
         for (int t = 0; t < tracks; ++t) {
             const int y = 282 + t * 62;
             auto& lane = lanes[(size_t)t];
             scaled(lane.name,36, y, 108, 34);
             for (int step = 0; step < steps; ++step)
                 scaled(lane.buttons[(size_t)step],150 + step * 43, y + 2, 37, 32);
-            scaled(lane.volume,961, y, 54, 35);
-            scaled(lane.decay,1031, y, 54, 35);
-            scaled(lane.pan,1101, y, 54, 35);
+            scaled(lane.volume,956, y - 7, 72, 49);
+            scaled(lane.decay,1026, y - 7, 72, 49);
+            scaled(lane.pan,1096, y - 7, 72, 49);
             scaled(lane.load,840, y, 113, 34);
         }
     }
@@ -641,6 +641,9 @@ private:
     void setupSlider(juce::Slider& slider, double value, double min, double max, std::function<void(double)> fn) {
         addAndMakeVisible(slider);
         slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+        slider.setColour(juce::Slider::rotarySliderFillColourId, juce::Colour(0xffe0b56d));
+        slider.setColour(juce::Slider::rotarySliderOutlineColourId, juce::Colour(0xff747c6c));
+        slider.setColour(juce::Slider::thumbColourId, juce::Colour(0xfff4d28a));
         slider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
         slider.setRange(min, max, 0.01);
         slider.setValue(value, juce::dontSendNotification);
@@ -659,13 +662,16 @@ private:
             bool on = beatProcessor.getStep(t, s);
             const bool accent = beatProcessor.getAccent(t, s);
             b.setButtonText(accent ? "!" : on ? "X" : "");
-            b.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xffd7b478));
+
+
+            // Bright gold playhead, burnt-red accents, copper normal hits.
             b.setColour(juce::TextButton::buttonColourId,
-                        s == lastDisplayedStep ? juce::Colour(0xffd7b478)
-                        : accent ? juce::Colour(0xffb95f32)
+                        s == lastDisplayedStep ? juce::Colour(0xffe6d389)
+                        : accent ? juce::Colour(0xffaa4934)
                         : on ? juce::Colour(0xffb87342) : juce::Colour(0xff4c5148));
-            b.setColour(juce::TextButton::buttonColourId, on ? juce::Colour(0xffb87342) : juce::Colour(0xff4c5148));
-            b.setColour(juce::TextButton::textColourOffId, on ? juce::Colour(0xfff0e2bd) : juce::Colour(0xffc7c3b4));
+            b.setColour(juce::TextButton::textColourOffId,
+                        s == lastDisplayedStep ? juce::Colour(0xff252720)
+                        : juce::Colour(0xfff0e2bd));
         }
     }
     BeatForgeProcessor& beatProcessor;
