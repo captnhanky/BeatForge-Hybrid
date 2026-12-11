@@ -18,7 +18,7 @@ public:
     }
     const juce::String getName() const override { return "BeatForge"; }
     bool acceptsMidi() const override { return true; }
-    bool producesMidi() const override { return false; }
+    bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 1.0; }
     int getNumPrograms() override { return 1; }
@@ -28,7 +28,7 @@ public:
     void changeProgramName(int, const juce::String&) override {}
     bool hasEditor() const override { return true; }
     void prepareToPlay(double sr, int) override {
-        sampleRate = sr; lastStep = -1;
+        sampleRate = sr; lastStep = -1; pendingNoteOffs.clear();
         for (auto& v : voices) v.active = false;
         const juce::ScopedLock sl(lock);
         delayL.assign((size_t)(sr * 2.0) + 1, 0.0f);
@@ -58,9 +58,21 @@ public:
             }
         }
         bpm = juce::jlimit(20.0, 400.0, bpm);
-        for (const auto metadata : midi) {
+        juce::MidiBuffer incoming;
+        incoming.swapWith(midi);
+        for (const auto metadata : incoming) {
             auto m = metadata.getMessage();
             if (m.isNoteOn()) for (int t = 0; t < tracks; ++t) if (m.getNoteNumber() == notes[(size_t)t]) trigger(t);
+        }
+        midi.clear();
+        for (auto it = pendingNoteOffs.begin(); it != pendingNoteOffs.end();) {
+            if (it->remaining < out.getNumSamples()) {
+                midi.addEvent(juce::MidiMessage::noteOff(10, notes[(size_t)it->track]), juce::jmax(0, it->remaining));
+                it = pendingNoteOffs.erase(it);
+            } else {
+                it->remaining -= out.getNumSamples();
+                ++it;
+            }
         }
         const double ppqPerSample = bpm / (60.0 * sampleRate);
         for (int i = 0; i < out.getNumSamples(); ++i) {
@@ -70,7 +82,18 @@ public:
                 if (absoluteStep != lastStep) {
                     lastStep = absoluteStep;
                     int step = ((absoluteStep % steps) + steps) % steps;
-                    for (int t = 0; t < tracks; ++t) if (pattern[(size_t)t][(size_t)step]) trigger(t);
+                    for (int t = 0; t < tracks; ++t) {
+                        bool on = pattern[(size_t)t][(size_t)step];
+                        if (t == 3 || t == 4) {
+                            const float probability = variation * (t == 3 ? 0.48f : 0.23f);
+                            if (random.nextFloat() < probability) on = !on;
+                        }
+                        if (on) {
+                            trigger(t);
+                            midi.addEvent(juce::MidiMessage::noteOn(10, notes[(size_t)t], (juce::uint8)110), i);
+                            pendingNoteOffs.push_back({t, juce::jmax(1, (int)(sampleRate * 0.065)) + i - out.getNumSamples()});
+                        }
+                    }
                 }
             } else lastStep = -1;
             double left = 0.0, right = 0.0, hatL = 0.0, hatR = 0.0;
@@ -110,49 +133,64 @@ public:
                 const double baseSamples = sampleRate * 60.0 / bpm * (delayDivision == 0 ? 0.25 : delayDivision == 1 ? 0.5 : 0.75);
                 flutterPhase += 2.0 * pi * 0.8 / sampleRate;
                 if (flutterPhase > 2.0 * pi) flutterPhase -= 2.0 * pi;
-                const double wobble = std::sin(flutterPhase) * wow * sampleRate * 0.0025;
+                const double wobble = std::sin(flutterPhase) * wow * wow * sampleRate * 0.018;
                 const size_t size = delayL.size();
                 const size_t offset = (size_t)juce::jlimit(1.0, (double)size - 1.0, baseSamples + wobble);
                 const size_t read = (delayWrite + size - offset) % size;
                 const float echoL = delayL[read], echoR = delayR[read];
-                delayFilterL += (echoL - delayFilterL) * (1.0f - age * 0.88f);
-                delayFilterR += (echoR - delayFilterR) * (1.0f - age * 0.88f);
-                delayL[delayWrite] = (float)hatL + delayFilterL * feedback;
-                delayR[delayWrite] = (float)hatR + delayFilterR * feedback;
+                delayFilterL += (echoL - delayFilterL) * (1.0f - age * 0.975f);
+                delayFilterR += (echoR - delayFilterR) * (1.0f - age * 0.975f);
+                delayL[delayWrite] = (float)hatL + std::tanh(delayFilterL * (1.0f + age * 4.0f)) * feedback;
+                delayR[delayWrite] = (float)hatR + std::tanh(delayFilterR * (1.0f + age * 4.0f)) * feedback;
                 delayWrite = (delayWrite + 1) % size;
-                left += delayFilterL * echoMix;
-                right += delayFilterR * echoMix;
+                left += delayFilterL * echoMix * 2.8f;
+                right += delayFilterR * echoMix * 2.8f;
             }
             out.setSample(0, i, (float)std::tanh(left));
             out.setSample(1, i, (float)std::tanh(right));
         }
     }
     void setEchoMix(float v) { const juce::ScopedLock sl(lock); echoMix = juce::jlimit(0.0f, 1.0f, v); }
-    void setEchoFeedback(float v) { const juce::ScopedLock sl(lock); feedback = juce::jlimit(0.0f, 0.85f, v); }
+    void setEchoFeedback(float v) { const juce::ScopedLock sl(lock); feedback = juce::jlimit(0.0f, 0.97f, v); }
     void setEchoAge(float v) { const juce::ScopedLock sl(lock); age = juce::jlimit(0.0f, 1.0f, v); }
     void setEchoWow(float v) { const juce::ScopedLock sl(lock); wow = juce::jlimit(0.0f, 1.0f, v); }
     void setEchoDivision(int v) { const juce::ScopedLock sl(lock); delayDivision = juce::jlimit(0, 2, v); }
     void setCopeland(float amount) { const juce::ScopedLock sl(lock); copeland = juce::jlimit(0.0f, 1.0f, amount); }
     float getCopeland() const { const juce::ScopedLock sl(lock); return copeland; }
+    void setVariation(float v) { const juce::ScopedLock sl(lock); variation = juce::jlimit(0.0f, 1.0f, v); }
+    float getVariation() const { const juce::ScopedLock sl(lock); return variation; }
     void generate(int style) {
         const juce::ScopedLock sl(lock);
         styleIndex = juce::jlimit(0, 3, style);
         for (auto& row : pattern) row.fill(false);
         for (int s = 0; s < steps; ++s) {
-            const bool house = styleIndex == 1 || styleIndex == 2;
-            pattern[0][(size_t)s] = house ? s % 4 == 0 : (s == 0 || s == 8 || (s == 10 && styleIndex == 0));
-            pattern[1][(size_t)s] = (s == 4 || s == 12);
-            pattern[2][(size_t)s] = (styleIndex == 0 && s == 12);
-            pattern[3][(size_t)s] = (s % (styleIndex == 0 ? 2 : 2) == 0);
-            pattern[4][(size_t)s] = house && (s % 4 == 2);
-            pattern[5][(size_t)s] = (s == 15 && styleIndex == 2);
-        }
-        for (int s = 0; s < steps; ++s) {
-            if (random.nextFloat() < 0.14f) pattern[3][(size_t)s] = !pattern[3][(size_t)s];
-            if (random.nextFloat() < 0.09f) pattern[0][(size_t)s] = true;
-            if (random.nextFloat() < copeland * 0.45f) pattern[3][(size_t)s] = true;
-            if (random.nextFloat() < copeland * 0.24f) pattern[3][(size_t)s] = false;
-            if (s % 4 == 2 && random.nextFloat() < copeland * 0.6f) pattern[4][(size_t)s] = true;
+            if (styleIndex == 0) { // Trap: half-time snare
+                pattern[0][(size_t)s] = s == 0 || s == 7 || s == 10;
+                pattern[1][(size_t)s] = s == 8;
+                pattern[2][(size_t)s] = s == 15;
+                pattern[4][(size_t)s] = s == 14;
+            } else if (styleIndex == 1) { // House: four on the floor
+                pattern[0][(size_t)s] = s % 4 == 0;
+                pattern[1][(size_t)s] = s == 4 || s == 12;
+                pattern[4][(size_t)s] = s % 4 == 2;
+            } else if (styleIndex == 2) { // Techno: syncopated low-end and toms
+                pattern[0][(size_t)s] = s % 4 == 0 || s == 11;
+                pattern[1][(size_t)s] = s == 12;
+                pattern[2][(size_t)s] = s == 4;
+                pattern[4][(size_t)s] = s == 6 || s == 14;
+                pattern[5][(size_t)s] = s == 7 || s == 15;
+            } else { // Boom bap: broken kick and snare
+                pattern[0][(size_t)s] = s == 0 || s == 6 || s == 10 || s == 15;
+                pattern[1][(size_t)s] = s == 4 || s == 12;
+                pattern[2][(size_t)s] = s == 11;
+                pattern[4][(size_t)s] = s == 15;
+            }
+            // Phil Rudd end: eighth-note hats, never sixteenths.
+            pattern[3][(size_t)s] = s % 2 == 0;
+            if (copeland > 0.01f && s % 2 != 0 && random.nextFloat() < copeland * 0.85f)
+                pattern[3][(size_t)s] = true;
+            if (copeland > 0.4f && s % 4 == 2 && random.nextFloat() < copeland * 0.35f)
+                pattern[4][(size_t)s] = true;
         }
     }
     void toggle(int track, int step) {
@@ -208,6 +246,7 @@ public:
         const juce::ScopedLock sl(lock);
         root.setProperty("style", styleIndex, nullptr);
         root.setProperty("copeland", copeland, nullptr);
+        root.setProperty("variation", variation, nullptr);
         root.setProperty("echoMix", echoMix, nullptr);
         root.setProperty("feedback", feedback, nullptr);
         root.setProperty("age", age, nullptr);
@@ -233,6 +272,7 @@ public:
         const juce::ScopedLock sl(lock);
         styleIndex = (int)tree.getProperty("style", 0);
         copeland = (float)tree.getProperty("copeland", 0.0);
+        variation = (float)tree.getProperty("variation", 0.0);
         echoMix = (float)tree.getProperty("echoMix", 0.3);
         feedback = (float)tree.getProperty("feedback", 0.4);
         age = (float)tree.getProperty("age", 0.5);
@@ -259,6 +299,8 @@ private:
         v.active = true; v.track = t;
         v.increment = sampleRates[(size_t)t] / sampleRate;
     }
+    struct PendingNoteOff { int track; int remaining; };
+    std::vector<PendingNoteOff> pendingNoteOffs;
     mutable juce::CriticalSection lock;
     std::array<std::array<bool, steps>, tracks> pattern {};
     std::array<float, tracks> levels {0.9f,0.8f,0.65f,0.6f,0.5f,0.7f};
@@ -269,7 +311,7 @@ private:
     std::array<juce::String, tracks> samplePaths;
     std::array<Voice, 32> voices {};
     size_t nextVoice = 0;
-    float copeland = 0.0f, echoMix = 0.3f, feedback = 0.4f, age = 0.5f, wow = 0.2f;
+    float copeland = 0.0f, variation = 0.0f, echoMix = 0.3f, feedback = 0.4f, age = 0.5f, wow = 0.2f;
     int delayDivision = 1;
     std::vector<float> delayL, delayR;
     size_t delayWrite = 0;
