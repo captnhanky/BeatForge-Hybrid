@@ -14,7 +14,7 @@ juce_add_plugin(BeatForge
     PRODUCT_NAME "BeatForge"
     IS_SYNTH TRUE
     NEEDS_MIDI_INPUT TRUE
-    NEEDS_MIDI_OUTPUT FALSE
+    NEEDS_MIDI_OUTPUT TRUE
     IS_MIDI_EFFECT FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE)
 juce_generate_juce_header(BeatForge)
