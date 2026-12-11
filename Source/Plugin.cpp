@@ -53,8 +53,8 @@ public:
             if (auto p = play->getPosition()) {
                 pos = *p;
                 playing = p->getIsPlaying();
-                bpm = p->getBpm().value_or(120.0);
-                ppq = p->getPpqPosition().value_or(0.0);
+                bpm = p->getBpm().orFallback(120.0);
+                ppq = p->getPpqPosition().orFallback(0.0);
             }
         }
         bpm = juce::jlimit(20.0, 400.0, bpm);
@@ -95,7 +95,7 @@ public:
                     else value = std::sin(2.0 * pi * (130.0 - 50.0 * time) * time) * env;
                     v.previousNoise = noise;
                 }
-                const double decaySeconds = juce::jmap(decay[(size_t)t], 0.05, 2.0);
+                const double decaySeconds = juce::jmap((double)decay[(size_t)t], 0.05, 2.0);
                 const double envelope = std::exp(-v.age / (sampleRate * decaySeconds));
                 const double gain = levels[(size_t)t] * envelope * 0.55;
                 const double pan = pans[(size_t)t];
@@ -283,7 +283,7 @@ private:
 
 class BeatForgeEditor final : public juce::AudioProcessorEditor {
 public:
-    explicit BeatForgeEditor(BeatForgeProcessor& p) : juce::AudioProcessorEditor(p), processor(p) {
+    explicit BeatForgeEditor(BeatForgeProcessor& p) : juce::AudioProcessorEditor(p), beatProcessor(p) {
         setSize(980, 585);
         addAndMakeVisible(title);
         title.setText("BEATFORGE HYBRID", juce::dontSendNotification);
@@ -291,11 +291,11 @@ public:
         title.setColour(juce::Label::textColourId, juce::Colours::orange);
         addAndMakeVisible(style);
         style.addItemList({"Trap", "House", "Techno", "Boom Bap"}, 1);
-        style.setSelectedId(processor.styleIndex + 1, juce::dontSendNotification);
-        style.onChange = [this] { processor.generate(style.getSelectedId() - 1); refresh(); };
+        style.setSelectedId(beatProcessor.styleIndex + 1, juce::dontSendNotification);
+        style.onChange = [this] { beatProcessor.generate(style.getSelectedId() - 1); refresh(); };
         addAndMakeVisible(generate);
         generate.setButtonText("GENERATE");
-        generate.onClick = [this] { processor.generate(style.getSelectedId() - 1); refresh(); };
+        generate.onClick = [this] { beatProcessor.generate(style.getSelectedId() - 1); refresh(); };
         addAndMakeVisible(copelandLabel);
         copelandLabel.setText("PHIL RUDD  ←  HAT GROOVE  →  STEWART COPELAND", juce::dontSendNotification);
         copelandLabel.setColour(juce::Label::textColourId, juce::Colours::orange);
@@ -303,31 +303,31 @@ public:
         copelandKnob.setSliderStyle(juce::Slider::LinearHorizontal);
         copelandKnob.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
         copelandKnob.setRange(0.0, 1.0, 0.01);
-        copelandKnob.setValue(processor.getCopeland(), juce::dontSendNotification);
+        copelandKnob.setValue(beatProcessor.getCopeland(), juce::dontSendNotification);
         copelandKnob.onValueChange = [this] {
-            processor.setCopeland((float)copelandKnob.getValue());
-            processor.setEchoMix((float)(0.05 + copelandKnob.getValue() * 0.45));
-            processor.setEchoFeedback((float)(0.15 + copelandKnob.getValue() * 0.45));
-            processor.generate(style.getSelectedId() - 1);
+            beatProcessor.setCopeland((float)copelandKnob.getValue());
+            beatProcessor.setEchoMix((float)(0.05 + copelandKnob.getValue() * 0.45));
+            beatProcessor.setEchoFeedback((float)(0.15 + copelandKnob.getValue() * 0.45));
+            beatProcessor.generate(style.getSelectedId() - 1);
             refresh();
         };
         addAndMakeVisible(echoLabel);
         echoLabel.setText("HAT TAPE ECHO", juce::dontSendNotification);
         echoLabel.setColour(juce::Label::textColourId, juce::Colours::orange);
-        setupSlider(mixKnob, 0.3, 0.0, 1.0, [this](double v){ processor.setEchoMix((float)v); });
-        setupSlider(feedbackKnob, 0.4, 0.0, 0.85, [this](double v){ processor.setEchoFeedback((float)v); });
-        setupSlider(ageKnob, 0.5, 0.0, 1.0, [this](double v){ processor.setEchoAge((float)v); });
-        setupSlider(wowKnob, 0.2, 0.0, 1.0, [this](double v){ processor.setEchoWow((float)v); });
+        setupSlider(mixKnob, 0.3, 0.0, 1.0, [this](double v){ beatProcessor.setEchoMix((float)v); });
+        setupSlider(feedbackKnob, 0.4, 0.0, 0.85, [this](double v){ beatProcessor.setEchoFeedback((float)v); });
+        setupSlider(ageKnob, 0.5, 0.0, 1.0, [this](double v){ beatProcessor.setEchoAge((float)v); });
+        setupSlider(wowKnob, 0.2, 0.0, 1.0, [this](double v){ beatProcessor.setEchoWow((float)v); });
         addAndMakeVisible(division);
         division.addItemList({"1/16", "1/8", "Dotted 1/8"}, 1);
         division.setSelectedId(2, juce::dontSendNotification);
-        division.onChange = [this]{ processor.setEchoDivision(division.getSelectedId() - 1); };
+        division.onChange = [this]{ beatProcessor.setEchoDivision(division.getSelectedId() - 1); };
         addAndMakeVisible(exportButton);
         exportButton.setButtonText("EXPORT MIDI");
         exportButton.onClick = [this] {
             chooser = std::make_unique<juce::FileChooser>("Export MIDI", juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("BeatForge.mid"), "*.mid");
             chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
-                [this](const juce::FileChooser& fc) { auto f = fc.getResult(); if (f != juce::File()) processor.exportMidi(f.withFileExtension(".mid")); });
+                [this](const juce::FileChooser& fc) { auto f = fc.getResult(); if (f != juce::File()) beatProcessor.exportMidi(f.withFileExtension(".mid")); });
         };
         for (int t = 0; t < tracks; ++t) {
             auto& lane = lanes[(size_t)t];
@@ -339,17 +339,17 @@ public:
             lane.load.onClick = [this, t] {
                 chooser = std::make_unique<juce::FileChooser>("Load WAV or AIFF", juce::File(), "*.wav;*.aif;*.aiff");
                 chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                    [this, t](const juce::FileChooser& fc) { auto f = fc.getResult(); if (f != juce::File()) processor.loadSample(t, f); });
+                    [this, t](const juce::FileChooser& fc) { auto f = fc.getResult(); if (f != juce::File()) beatProcessor.loadSample(t, f); });
             };
             for (int s = 0; s < steps; ++s) {
                 auto& b = lane.buttons[(size_t)s];
                 addAndMakeVisible(b);
                 b.setClickingTogglesState(false);
-                b.onClick = [this, t, s] { processor.toggle(t, s); refresh(); };
+                b.onClick = [this, t, s] { beatProcessor.toggle(t, s); refresh(); };
             }
-            setupSlider(lane.volume, processor.getLevel(t), 0.0, 1.5, [this,t](double v){ processor.setLevel(t,(float)v); });
-            setupSlider(lane.decay, processor.getDecay(t), 0.0, 1.0, [this,t](double v){ processor.setDecay(t,(float)v); });
-            setupSlider(lane.pan, processor.getPan(t), -1.0, 1.0, [this,t](double v){ processor.setPan(t,(float)v); });
+            setupSlider(lane.volume, beatProcessor.getLevel(t), 0.0, 1.5, [this,t](double v){ beatProcessor.setLevel(t,(float)v); });
+            setupSlider(lane.decay, beatProcessor.getDecay(t), 0.0, 1.0, [this,t](double v){ beatProcessor.setDecay(t,(float)v); });
+            setupSlider(lane.pan, beatProcessor.getPan(t), -1.0, 1.0, [this,t](double v){ beatProcessor.setPan(t,(float)v); });
         }
         refresh();
     }
@@ -408,13 +408,13 @@ private:
     void refresh() {
         for (int t = 0; t < tracks; ++t) for (int s = 0; s < steps; ++s) {
             auto& b = lanes[(size_t)t].buttons[(size_t)s];
-            bool on = processor.getStep(t, s);
+            bool on = beatProcessor.getStep(t, s);
             b.setButtonText(on ? "●" : "·");
             b.setColour(juce::TextButton::buttonColourId, on ? juce::Colour(0xffe98a38) : juce::Colour(0xff343b48));
             b.setColour(juce::TextButton::textColourOffId, on ? juce::Colours::black : juce::Colours::lightgrey);
         }
     }
-    BeatForgeProcessor& processor;
+    BeatForgeProcessor& beatProcessor;
     juce::Label title, copelandLabel, echoLabel;
     juce::Slider mixKnob, feedbackKnob, ageKnob, wowKnob;
     juce::ComboBox division;
