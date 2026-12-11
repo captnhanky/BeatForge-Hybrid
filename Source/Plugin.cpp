@@ -28,7 +28,7 @@ public:
     void changeProgramName(int, const juce::String&) override {}
     bool hasEditor() const override { return true; }
     void prepareToPlay(double sr, int) override {
-        sampleRate = sr; lastStep = -1; pendingNoteOffs.clear();
+        sampleRate = sr; lastStep = -1; pendingNoteOffs.clear(); bursts.clear(); playStep.store(-1);
         for (auto& v : voices) v.active = false;
         const juce::ScopedLock sl(lock);
         delayL.assign((size_t)(sr * 2.0) + 1, 0.0f);
@@ -36,6 +36,8 @@ public:
         delayWrite = 0;
         delayFilterL = delayFilterR = 0.0f;
         flutterPhase = 0.0;
+        flangeBuffer.assign((size_t)(sr * 0.05) + 1, 0.0f);
+        flangeWrite = 0; phaseState = 0.0f;
     }
     void releaseResources() override {}
     bool isBusesLayoutSupported(const BusesLayout& l) const override {
@@ -75,31 +77,66 @@ public:
             }
         }
         const double ppqPerSample = bpm / (60.0 * sampleRate);
+        auto emit = [&](int t, int at, bool accent) {
+            trigger(t, accent ? 1.65f : 1.0f);
+            midi.addEvent(juce::MidiMessage::noteOn(10, notes[(size_t)t],
+                          (juce::uint8)(accent ? 127 : 102)), at);
+            const int offAt = at + juce::jmax(1, (int)(sampleRate * 0.045));
+            if (offAt < out.getNumSamples())
+                midi.addEvent(juce::MidiMessage::noteOff(10, notes[(size_t)t]), offAt);
+            else
+                pendingNoteOffs.push_back({t, offAt - out.getNumSamples()});
+        };
+        // Scheduled ornaments may cross audio-buffer boundaries.
+        for (auto it = bursts.begin(); it != bursts.end();) {
+            if (it->remaining < out.getNumSamples()) {
+                emit(it->track, juce::jmax(0, it->remaining), it->accent);
+                it = bursts.erase(it);
+            } else {
+                it->remaining -= out.getNumSamples();
+                ++it;
+            }
+        }
+        auto schedule = [&](int t, int at, bool accent) {
+            if (at < out.getNumSamples()) emit(t, at, accent);
+            else bursts.push_back({t, at - out.getNumSamples(), accent});
+        };
         for (int i = 0; i < out.getNumSamples(); ++i) {
             if (playing) {
                 const double beat = ppq + i * ppqPerSample;
                 const int absoluteStep = (int)std::floor(beat * 4.0);
                 if (absoluteStep != lastStep) {
                     lastStep = absoluteStep;
+                    playStep.store(((absoluteStep % steps) + steps) % steps);
                     int step = ((absoluteStep % steps) + steps) % steps;
+                    const int sixteenth = juce::jmax(2, (int)std::round(sampleRate * 60.0 / bpm / 4.0));
                     for (int t = 0; t < tracks; ++t) {
                         bool on = pattern[(size_t)t][(size_t)step];
-                        if (t == 3 || t == 4) {
-                            const float probability = variation * (t == 3 ? 0.48f : 0.23f);
-                            if (random.nextFloat() < probability) on = !on;
+                        const bool isHat = t == 3 || t == 4;
+                        bool accented = accents[(size_t)t][(size_t)step];
+                        if (isHat && variation > 0.0f) {
+                            // Left end: occasional extra eighth-note hit/accent.
+                            // Right end: stronger syncopation and short rolls.
+                            if (!on && random.nextFloat() < variation * (t == 3 ? 0.24f : 0.08f))
+                                on = (copeland > 0.4f || step % 2 == 0);
+                            if (on && random.nextFloat() < variation * 0.45f)
+                                accented = true;
                         }
                         if (on) {
-                            trigger(t);
-                            midi.addEvent(juce::MidiMessage::noteOn(10, notes[(size_t)t], (juce::uint8)110), i);
-                            const int offAt = i + juce::jmax(1, (int)(sampleRate * 0.065));
-                            if (offAt < out.getNumSamples())
-                                midi.addEvent(juce::MidiMessage::noteOff(10, notes[(size_t)t]), offAt);
-                            else
-                                pendingNoteOffs.push_back({t, offAt - out.getNumSamples()});
+                            emit(t, i, accented);
+                            if (t == 3 && copeland > 0.48f && variation > 0.15f
+                                && random.nextFloat() < (copeland - 0.48f) * variation * 0.9f) {
+                                // 16th triplets (3 per eighth) or 32nd-note bursts.
+                                const bool triplet = random.nextBool();
+                                const int spacing = juce::jmax(2, triplet ? (sixteenth * 2 / 3) : (sixteenth / 2));
+                                const int count = variation > 0.78f && random.nextBool() ? 3 : 2;
+                                for (int n = 1; n < count; ++n)
+                                    schedule(t, i + n * spacing, n == count - 1);
+                            }
                         }
                     }
                 }
-            } else lastStep = -1;
+            } else { lastStep = -1; playStep.store(-1); }
             double left = 0.0, right = 0.0, hatL = 0.0, hatR = 0.0;
             for (auto& v : voices) {
                 if (!v.active) continue;
@@ -124,7 +161,7 @@ public:
                 }
                 const double decaySeconds = juce::jmap((double)decay[(size_t)t], 0.05, 2.0);
                 const double envelope = std::exp(-v.age / (sampleRate * decaySeconds));
-                const double gain = levels[(size_t)t] * envelope * 0.55;
+                const double gain = levels[(size_t)t] * envelope * 0.55 * v.velocity;
                 const double pan = pans[(size_t)t];
                 const double l = value * gain * std::sqrt((1.0 - pan) * 0.5);
                 const double r = value * gain * std::sqrt((1.0 + pan) * 0.5);
@@ -132,6 +169,26 @@ public:
                 if (t == 3 || t == 4) { hatL += l; hatR += r; }
                 ++v.age;
                 if (envelope < 0.001 || v.age > sampleRate * 4.0) v.active = false;
+            }
+            // Modulation is on the hats only, before the tape send.
+            if (modulationMode != 0 && !flangeBuffer.empty()) {
+                const float dryHat = (float)((hatL + hatR) * 0.5);
+                flutterPhase += 2.0 * pi * 0.12 / sampleRate;
+                if (modulationMode == 1) {
+                    const int offset = (int)(sampleRate * (0.002 + 0.004 * (0.5 + 0.5 * std::sin(flutterPhase))));
+                    const size_t read = (flangeWrite + flangeBuffer.size() - (size_t)juce::jmin(offset, (int)flangeBuffer.size() - 1)) % flangeBuffer.size();
+                    const float wet = flangeBuffer[read];
+                    flangeBuffer[flangeWrite] = dryHat + wet * 0.38f;
+                    flangeWrite = (flangeWrite + 1) % flangeBuffer.size();
+                    left += wet * modulationDepth * 0.8f;
+                    right += wet * modulationDepth * 0.8f;
+                } else {
+                    const float coeff = 0.12f + 0.75f * (float)(0.5 + 0.5 * std::sin(flutterPhase));
+                    const float wet = -coeff * dryHat + phaseState;
+                    phaseState = dryHat + coeff * wet;
+                    left += wet * modulationDepth * 0.7f;
+                    right += wet * modulationDepth * 0.7f;
+                }
             }
             if (!delayL.empty()) {
                 const double baseSamples = sampleRate * 60.0 / bpm * (delayDivision == 0 ? 0.25 : delayDivision == 1 ? 0.5 : 0.75);
@@ -142,20 +199,20 @@ public:
                 const size_t offset = (size_t)juce::jlimit(1.0, (double)size - 1.0, baseSamples + wobble);
                 const size_t read = (delayWrite + size - offset) % size;
                 const float echoL = delayL[read], echoR = delayR[read];
-                delayFilterL += (echoL - delayFilterL) * (1.0f - age * 0.975f);
-                delayFilterR += (echoR - delayFilterR) * (1.0f - age * 0.975f);
-                delayL[delayWrite] = (float)hatL + std::tanh(delayFilterL * (1.0f + age * 4.0f)) * feedback;
-                delayR[delayWrite] = (float)hatR + std::tanh(delayFilterR * (1.0f + age * 4.0f)) * feedback;
+                delayFilterL += (echoL - delayFilterL) * (1.0f - age * 0.88f);
+                delayFilterR += (echoR - delayFilterR) * (1.0f - age * 0.88f);
+                delayL[delayWrite] = (float)hatL + std::tanh(delayFilterL * (1.0f + age * 1.4f)) * (feedback * feedback * 0.76f);
+                delayR[delayWrite] = (float)hatR + std::tanh(delayFilterR * (1.0f + age * 1.4f)) * (feedback * feedback * 0.76f);
                 delayWrite = (delayWrite + 1) % size;
-                left += delayFilterL * echoMix * 2.8f;
-                right += delayFilterR * echoMix * 2.8f;
+                left += delayFilterL * echoMix * 1.35f;
+                right += delayFilterR * echoMix * 1.35f;
             }
             out.setSample(0, i, (float)std::tanh(left));
             out.setSample(1, i, (float)std::tanh(right));
         }
     }
     void setEchoMix(float v) { const juce::ScopedLock sl(lock); echoMix = juce::jlimit(0.0f, 1.0f, v); }
-    void setEchoFeedback(float v) { const juce::ScopedLock sl(lock); feedback = juce::jlimit(0.0f, 0.97f, v); }
+    void setEchoFeedback(float v) { const juce::ScopedLock sl(lock); feedback = juce::jlimit(0.0f, 0.90f, v); }
     void setEchoAge(float v) { const juce::ScopedLock sl(lock); age = juce::jlimit(0.0f, 1.0f, v); }
     void setEchoWow(float v) { const juce::ScopedLock sl(lock); wow = juce::jlimit(0.0f, 1.0f, v); }
     void setEchoDivision(int v) { const juce::ScopedLock sl(lock); delayDivision = juce::jlimit(0, 2, v); }
@@ -163,6 +220,20 @@ public:
     float getCopeland() const { const juce::ScopedLock sl(lock); return copeland; }
     void setVariation(float v) { const juce::ScopedLock sl(lock); variation = juce::jlimit(0.0f, 1.0f, v); }
     float getVariation() const { const juce::ScopedLock sl(lock); return variation; }
+    void setModulationMode(int mode) { const juce::ScopedLock sl(lock); modulationMode = juce::jlimit(0, 2, mode); }
+    void setModulationDepth(float value) { const juce::ScopedLock sl(lock); modulationDepth = juce::jlimit(0.0f, 1.0f, value); }
+    int getModulationMode() const { return modulationMode; }
+    float getModulationDepth() const { return modulationDepth; }
+    int getPlayStep() const { return playStep.load(); }
+    void toggleAccent(int track, int step) {
+        const juce::ScopedLock sl(lock);
+        accents[(size_t)track][(size_t)step] = !accents[(size_t)track][(size_t)step];
+        if (accents[(size_t)track][(size_t)step]) pattern[(size_t)track][(size_t)step] = true;
+    }
+    bool getAccent(int track, int step) const {
+        const juce::ScopedLock sl(lock);
+        return accents[(size_t)track][(size_t)step];
+    }
     void generate(int style) {
         const juce::ScopedLock sl(lock);
         styleIndex = juce::jlimit(0, 3, style);
@@ -251,6 +322,8 @@ public:
         root.setProperty("style", styleIndex, nullptr);
         root.setProperty("copeland", copeland, nullptr);
         root.setProperty("variation", variation, nullptr);
+        root.setProperty("modulationMode", modulationMode, nullptr);
+        root.setProperty("modulationDepth", modulationDepth, nullptr);
         root.setProperty("echoMix", echoMix, nullptr);
         root.setProperty("feedback", feedback, nullptr);
         root.setProperty("age", age, nullptr);
@@ -265,6 +338,9 @@ public:
             juce::String bits;
             for (bool b : pattern[(size_t)t]) bits += b ? "1" : "0";
             lane.setProperty("pattern", bits, nullptr);
+            juce::String accentBits;
+            for (bool a : accents[(size_t)t]) accentBits += a ? "1" : "0";
+            lane.setProperty("accents", accentBits, nullptr);
             root.addChild(lane, -1, nullptr);
         }
         juce::MemoryOutputStream stream(dest, false);
@@ -277,6 +353,8 @@ public:
         styleIndex = (int)tree.getProperty("style", 0);
         copeland = (float)tree.getProperty("copeland", 0.0);
         variation = (float)tree.getProperty("variation", 0.0);
+        modulationMode = (int)tree.getProperty("modulationMode", 0);
+        modulationDepth = (float)tree.getProperty("modulationDepth", 0.5);
         echoMix = (float)tree.getProperty("echoMix", 0.3);
         feedback = (float)tree.getProperty("feedback", 0.4);
         age = (float)tree.getProperty("age", 0.5);
@@ -289,6 +367,9 @@ public:
             pans[(size_t)t] = (float)lane.getProperty("pan", 0.0);
             auto bits = lane.getProperty("pattern").toString();
             for (int s = 0; s < steps && s < bits.length(); ++s) pattern[(size_t)t][(size_t)s] = bits[s] == '1';
+            auto accentBits = lane.getProperty("accents").toString();
+            for (int s = 0; s < steps; ++s)
+                accents[(size_t)t][(size_t)s] = s < accentBits.length() && accentBits[s] == '1';
             // Sample paths are restored below by the message thread, never read audio files in processBlock.
             samplePaths[(size_t)t] = lane.getProperty("sample").toString();
         }
@@ -296,17 +377,21 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     int styleIndex = 0;
 private:
-    struct Voice { bool active = false; int track = 0; double phase = 0, increment = 1, age = 0, previousNoise = 0; };
-    void trigger(int t) {
+    struct Voice { bool active = false; int track = 0; double phase = 0, increment = 1, age = 0, previousNoise = 0; float velocity = 1.0f; };
+    void trigger(int t, float velocity = 1.0f) {
         Voice& v = voices[nextVoice++ % voices.size()];
         v = {};
-        v.active = true; v.track = t;
+        v.active = true; v.track = t; v.velocity = velocity;
         v.increment = sampleRates[(size_t)t] / sampleRate;
     }
     struct PendingNoteOff { int track; int remaining; };
     std::vector<PendingNoteOff> pendingNoteOffs;
+    struct ScheduledHit { int track; int remaining; bool accent; };
+    std::vector<ScheduledHit> bursts;
+    std::atomic<int> playStep {-1};
     mutable juce::CriticalSection lock;
     std::array<std::array<bool, steps>, tracks> pattern {};
+    std::array<std::array<bool, steps>, tracks> accents {};
     std::array<float, tracks> levels {0.9f,0.8f,0.65f,0.6f,0.5f,0.7f};
     std::array<float, tracks> decay {0.55f,0.35f,0.25f,0.15f,0.65f,0.4f};
     std::array<float, tracks> pans {};
@@ -316,7 +401,11 @@ private:
     std::array<Voice, 32> voices {};
     size_t nextVoice = 0;
     float copeland = 0.0f, variation = 0.0f, echoMix = 0.3f, feedback = 0.4f, age = 0.5f, wow = 0.2f;
-    int delayDivision = 1;
+    int delayDivision = 1, modulationMode = 0;
+    float modulationDepth = 0.5f;
+    std::vector<float> flangeBuffer;
+    size_t flangeWrite = 0;
+    float phaseState = 0.0f;
     std::vector<float> delayL, delayR;
     size_t delayWrite = 0;
     float delayFilterL = 0.0f, delayFilterR = 0.0f;
