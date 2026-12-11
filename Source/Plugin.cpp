@@ -614,8 +614,10 @@ private:
             const bool accent = beatProcessor.getAccent(t, s);
             b.setButtonText(accent ? "!" : on ? "X" : "");
             b.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xffd7b478));
-            b.setColour(juce::TextButton::outlineColourId,
-                        s == lastDisplayedStep ? juce::Colour(0xfff7df96) : juce::Colour(0xff777b70));
+            b.setColour(juce::TextButton::buttonColourId,
+                        s == lastDisplayedStep ? juce::Colour(0xffd7b478)
+                        : accent ? juce::Colour(0xffb95f32)
+                        : on ? juce::Colour(0xffb87342) : juce::Colour(0xff4c5148));
             b.setColour(juce::TextButton::buttonColourId, on ? juce::Colour(0xffb87342) : juce::Colour(0xff4c5148));
             b.setColour(juce::TextButton::textColourOffId, on ? juce::Colour(0xfff0e2bd) : juce::Colour(0xffc7c3b4));
         }
