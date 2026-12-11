@@ -416,10 +416,11 @@ private:
     juce::AudioFormatManager formats;
 };
 
-class BeatForgeEditor final : public juce::AudioProcessorEditor, public juce::FileDragAndDropTarget {
+class BeatForgeEditor final : public juce::AudioProcessorEditor, public juce::FileDragAndDropTarget, private juce::Timer {
 public:
     explicit BeatForgeEditor(BeatForgeProcessor& p) : juce::AudioProcessorEditor(p), beatProcessor(p) {
-        setSize(1200, 720);
+        setSize(800, 480);
+        startTimerHz(20);
         addAndMakeVisible(title);
         title.setText("BEATFORGE  /  HYBRID RHYTHM LAB", juce::dontSendNotification);
         title.setFont(juce::Font(juce::FontOptions(25.0f, juce::Font::bold)));
@@ -457,13 +458,22 @@ public:
         echoLabel.setText("MAGNETIC ECHO  /  HATS ONLY", juce::dontSendNotification);
         echoLabel.setColour(juce::Label::textColourId, juce::Colour(0xffdfb777));
         setupSlider(mixKnob, 0.3, 0.0, 1.0, [this](double v){ beatProcessor.setEchoMix((float)v); });
-        setupSlider(feedbackKnob, 0.4, 0.0, 0.97, [this](double v){ beatProcessor.setEchoFeedback((float)v); });
+        setupSlider(feedbackKnob, 0.22, 0.0, 0.90, [this](double v){ beatProcessor.setEchoFeedback((float)v); });
         setupSlider(ageKnob, 0.5, 0.0, 1.0, [this](double v){ beatProcessor.setEchoAge((float)v); });
         setupSlider(wowKnob, 0.2, 0.0, 1.0, [this](double v){ beatProcessor.setEchoWow((float)v); });
         addAndMakeVisible(division);
         division.addItemList({"1/16", "1/8", "Dotted 1/8"}, 1);
         division.setSelectedId(2, juce::dontSendNotification);
         division.onChange = [this]{ beatProcessor.setEchoDivision(division.getSelectedId() - 1); };
+        addAndMakeVisible(modulationLabel);
+        modulationLabel.setText("HAT MOD FX", juce::dontSendNotification);
+        modulationLabel.setColour(juce::Label::textColourId, juce::Colour(0xffdfb777));
+        addAndMakeVisible(modulation);
+        modulation.addItemList({"OFF", "FLANGER", "PHASER"}, 1);
+        modulation.setSelectedId(beatProcessor.getModulationMode() + 1, juce::dontSendNotification);
+        modulation.onChange = [this] { beatProcessor.setModulationMode(modulation.getSelectedId() - 1); };
+        setupSlider(modDepth, beatProcessor.getModulationDepth(), 0.0, 1.0,
+                    [this](double v) { beatProcessor.setModulationDepth((float)v); });
         addAndMakeVisible(exportButton);
         exportButton.setButtonText("EXPORT MIDI");
         exportButton.onClick = [this] {
@@ -487,7 +497,13 @@ public:
                 auto& b = lane.buttons[(size_t)s];
                 addAndMakeVisible(b);
                 b.setClickingTogglesState(false);
-                b.onClick = [this, t, s] { beatProcessor.toggle(t, s); refresh(); };
+                b.onClick = [this, t, s] {
+                    if (juce::ModifierKeys::getCurrentModifiersRealtime().isCommandDown())
+                        beatProcessor.toggleAccent(t, s);
+                    else
+                        beatProcessor.toggle(t, s);
+                    refresh();
+                };
             }
             setupSlider(lane.volume, beatProcessor.getLevel(t), 0.0, 1.5, [this,t](double v){ beatProcessor.setLevel(t,(float)v); });
             setupSlider(lane.decay, beatProcessor.getDecay(t), 0.0, 1.0, [this,t](double v){ beatProcessor.setDecay(t,(float)v); });
@@ -503,8 +519,8 @@ public:
     }
     void filesDropped(const juce::StringArray& files, int x, int y) override {
         juce::ignoreUnused(x);
-        const int t = (y - 270) / 62;
-        if (y >= 270 && t >= 0 && t < tracks && !files.isEmpty())
+        const int t = ((int)(y * 1.5f) - 270) / 62;
+        if (y * 1.5f >= 270 && t >= 0 && t < tracks && !files.isEmpty())
             beatProcessor.loadSample(t, juce::File(files[0]));
     }
     void paint(juce::Graphics& g) override {
@@ -512,6 +528,7 @@ public:
         const auto brass = juce::Colour(0xffd7b478);
         const auto ivory = juce::Colour(0xffe6dcc5);
         g.fillAll(charcoal);
+        g.addTransform(juce::AffineTransform::scale(2.0f / 3.0f));
         g.setColour(juce::Colour(0xff35382f));
         g.fillRoundedRectangle(15.0f, 14.0f, 1170.0f, 690.0f, 12.0f);
         g.setColour(brass);
@@ -529,33 +546,43 @@ public:
         g.drawText("DECAY", 1030, 262, 65, 20, juce::Justification::centred);
         g.drawText("PAN", 1100, 262, 65, 20, juce::Justification::centred);
         g.setColour(ivory);
-        g.drawText("DROP WAV / AIFF ON A LANE  |  LIVE MIDI OUT: CHANNEL 10  |  SYNC: HOST", 35, 665, 1120, 23, juce::Justification::left);
+        g.drawText("DROP WAV / AIFF  |  CMD + STEP = ACCENT  |  LIVE MIDI: CH 10", 35, 665, 1120, 23, juce::Justification::left);
+        g.drawText("MOD FX", 790, 78, 100, 18, juce::Justification::centred);
     }
     void resized() override {
-        title.setBounds(38, 29, 690, 45);
-        style.setBounds(36, 82, 155, 32);
-        generate.setBounds(206, 82, 155, 32);
-        exportButton.setBounds(376, 82, 180, 32);
-        copelandLabel.setBounds(37, 145, 355, 23);
-        copelandKnob.setBounds(38, 180, 345, 32);
-        variationLabel.setBounds(408, 145, 330, 23);
-        variationKnob.setBounds(409, 180, 327, 32);
-        echoLabel.setBounds(783, 128, 365, 23);
-        mixKnob.setBounds(795, 178, 52, 52);
-        feedbackKnob.setBounds(890, 178, 52, 52);
-        ageKnob.setBounds(985, 178, 52, 52);
-        wowKnob.setBounds(1080, 178, 52, 52);
-        division.setBounds(592, 82, 160, 32);
+        auto scaled = [](juce::Component& c, int x, int y, int w, int h) {
+            c.setBounds(juce::roundToInt(x * (2.0f / 3.0f)),
+                        juce::roundToInt(y * (2.0f / 3.0f)),
+                        juce::roundToInt(w * (2.0f / 3.0f)),
+                        juce::roundToInt(h * (2.0f / 3.0f)));
+        };
+        scaled(title,38, 29, 690, 45);
+        scaled(style,36, 82, 155, 32);
+        scaled(generate,206, 82, 155, 32);
+        scaled(exportButton,376, 82, 180, 32);
+        scaled(copelandLabel,37, 145, 355, 23);
+        scaled(copelandKnob,38, 180, 345, 32);
+        scaled(variationLabel,408, 145, 330, 23);
+        scaled(variationKnob,409, 180, 327, 32);
+        scaled(echoLabel,783, 128, 365, 23);
+        scaled(mixKnob,795, 178, 52, 52);
+        scaled(feedbackKnob,890, 178, 52, 52);
+        scaled(ageKnob,985, 178, 52, 52);
+        scaled(wowKnob,1080, 178, 52, 52);
+        scaled(division,592, 82, 160, 32);
+        scaled(modulationLabel, 774, 75, 120, 23);
+        scaled(modulation, 780, 99, 150, 30);
+        scaled(modDepth, 953, 92, 54, 35);
         for (int t = 0; t < tracks; ++t) {
             const int y = 282 + t * 62;
             auto& lane = lanes[(size_t)t];
-            lane.name.setBounds(36, y, 108, 34);
+            scaled(lane.name,36, y, 108, 34);
             for (int step = 0; step < steps; ++step)
-                lane.buttons[(size_t)step].setBounds(150 + step * 43, y + 2, 37, 32);
-            lane.volume.setBounds(961, y, 54, 35);
-            lane.decay.setBounds(1031, y, 54, 35);
-            lane.pan.setBounds(1101, y, 54, 35);
-            lane.load.setBounds(840, y, 113, 34);
+                scaled(lane.buttons[(size_t)step],150 + step * 43, y + 2, 37, 32);
+            scaled(lane.volume,961, y, 54, 35);
+            scaled(lane.decay,1031, y, 54, 35);
+            scaled(lane.pan,1101, y, 54, 35);
+            scaled(lane.load,840, y, 113, 34);
         }
     }
 private:
@@ -573,19 +600,31 @@ private:
         slider.setValue(value, juce::dontSendNotification);
         slider.onValueChange = [&slider, fn] { fn(slider.getValue()); };
     }
+    void timerCallback() override {
+        const int current = beatProcessor.getPlayStep();
+        if (current != lastDisplayedStep) {
+            lastDisplayedStep = current;
+            refresh();
+        }
+    }
     void refresh() {
         for (int t = 0; t < tracks; ++t) for (int s = 0; s < steps; ++s) {
             auto& b = lanes[(size_t)t].buttons[(size_t)s];
             bool on = beatProcessor.getStep(t, s);
-            b.setButtonText(on ? "X" : "");
+            const bool accent = beatProcessor.getAccent(t, s);
+            b.setButtonText(accent ? "!" : on ? "X" : "");
+            b.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xffd7b478));
+            b.setColour(juce::TextButton::outlineColourId,
+                        s == lastDisplayedStep ? juce::Colour(0xfff7df96) : juce::Colour(0xff777b70));
             b.setColour(juce::TextButton::buttonColourId, on ? juce::Colour(0xffb87342) : juce::Colour(0xff4c5148));
             b.setColour(juce::TextButton::textColourOffId, on ? juce::Colour(0xfff0e2bd) : juce::Colour(0xffc7c3b4));
         }
     }
     BeatForgeProcessor& beatProcessor;
-    juce::Label title, copelandLabel, variationLabel, echoLabel;
-    juce::Slider mixKnob, feedbackKnob, ageKnob, wowKnob;
-    juce::ComboBox division;
+    int lastDisplayedStep = -1;
+    juce::Label title, copelandLabel, variationLabel, echoLabel, modulationLabel;
+    juce::Slider mixKnob, feedbackKnob, ageKnob, wowKnob, modDepth;
+    juce::ComboBox division, modulation;
     juce::Slider copelandKnob, variationKnob;
     juce::ComboBox style;
     juce::TextButton generate, exportButton;
