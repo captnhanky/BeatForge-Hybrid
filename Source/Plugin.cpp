@@ -110,6 +110,7 @@ public:
                     playStep.store(((absoluteStep % steps) + steps) % steps);
                     int step = ((absoluteStep % steps) + steps) % steps;
                     const int sixteenth = juce::jmax(2, (int)std::round(sampleRate * 60.0 / bpm / 4.0));
+                    bool openHatTriggered = false;
                     for (int t = 0; t < tracks; ++t) {
                         bool on = pattern[(size_t)t][(size_t)step];
                         const bool isHat = t == 3 || t == 4;
@@ -121,6 +122,16 @@ public:
                                 on = (copeland > 0.4f || step % 2 == 0);
                             if (on && random.nextFloat() < variation * 0.45f)
                                 accented = true;
+                        }
+                        if (t == 3 && pattern[4][(size_t)step]) on = false;
+                        if (t == 4 && on) openHatTriggered = true;
+                        if (on) {
+                            if (t == 4) {
+                                for (auto& voice : voices)
+                                    if (voice.active && voice.track == 3) voice.active = false;
+                            } else if (t == 3 && openHatTriggered) {
+                                on = false;
+                            }
                         }
                         if (on) {
                             emit(t, i, accented);
@@ -228,7 +239,11 @@ public:
     void toggleAccent(int track, int step) {
         const juce::ScopedLock sl(lock);
         accents[(size_t)track][(size_t)step] = !accents[(size_t)track][(size_t)step];
-        if (accents[(size_t)track][(size_t)step]) pattern[(size_t)track][(size_t)step] = true;
+        if (accents[(size_t)track][(size_t)step]) {
+            pattern[(size_t)track][(size_t)step] = true;
+            if (track == 3 || track == 4)
+                pattern[(size_t)(track == 3 ? 4 : 3)][(size_t)step] = false;
+        }
     }
     bool getAccent(int track, int step) const {
         const juce::ScopedLock sl(lock);
@@ -238,6 +253,11 @@ public:
         const juce::ScopedLock sl(lock);
         styleIndex = juce::jlimit(0, 3, style);
         for (auto& row : pattern) row.fill(false);
+        for (auto& row : accents) row.fill(false);
+        // Generate a new complete kit groove, not merely a different hat lane.
+        const bool alternate = random.nextBool();
+        const int kickGhost = random.nextInt(steps);
+        const int percussionGhost = random.nextInt(steps);
         for (int s = 0; s < steps; ++s) {
             if (styleIndex == 0) { // Trap: half-time snare
                 pattern[0][(size_t)s] = s == 0 || s == 7 || s == 10;
@@ -260,17 +280,43 @@ public:
                 pattern[2][(size_t)s] = s == 11;
                 pattern[4][(size_t)s] = s == 15;
             }
+            // Style-specific controlled variations across the entire kit.
+            if (styleIndex == 0) {
+                if (s == 12 && alternate) pattern[0][(size_t)s] = true;
+                if (s == 14 && alternate) pattern[1][(size_t)s] = true;
+            } else if (styleIndex == 1) {
+                if (s == 10 && alternate) pattern[2][(size_t)s] = true;
+            } else if (styleIndex == 2) {
+                if (s == 3 && alternate) pattern[5][(size_t)s] = true;
+                if (s == 14 && alternate) pattern[1][(size_t)s] = true;
+            } else {
+                if (s == 9 && alternate) pattern[0][(size_t)s] = true;
+                if (s == 3 && alternate) pattern[2][(size_t)s] = true;
+            }
+            if (s == kickGhost && random.nextFloat() < 0.35f) pattern[0][(size_t)s] = true;
+            if (s == percussionGhost && random.nextFloat() < 0.35f) pattern[5][(size_t)s] = true;
             // Phil Rudd end: eighth-note hats, never sixteenths.
             pattern[3][(size_t)s] = s % 2 == 0;
             if (copeland > 0.01f && s % 2 != 0 && random.nextFloat() < copeland * 0.85f)
                 pattern[3][(size_t)s] = true;
             if (copeland > 0.4f && s % 4 == 2 && random.nextFloat() < copeland * 0.35f)
                 pattern[4][(size_t)s] = true;
+            // At the Copeland extreme, repeat a recognizable displaced phrase,
+            // including an eighth-note gap before the next accent.
+            if (copeland > 0.85f) {
+                const int phrase = s % 8;
+                pattern[3][(size_t)s] = phrase == 0 || phrase == 1 || phrase == 3 || phrase == 4 || phrase == 7;
+            }
+            // One hat articulation per step. Open hats win on collisions.
+            if (pattern[4][(size_t)s]) pattern[3][(size_t)s] = false;
         }
     }
     void toggle(int track, int step) {
         const juce::ScopedLock sl(lock);
         pattern[(size_t)track][(size_t)step] = !pattern[(size_t)track][(size_t)step];
+        if (pattern[(size_t)track][(size_t)step] && (track == 3 || track == 4))
+            pattern[(size_t)(track == 3 ? 4 : 3)][(size_t)step] = false;
+        if (!pattern[(size_t)track][(size_t)step]) accents[(size_t)track][(size_t)step] = false;
     }
     bool getStep(int track, int step) const {
         const juce::ScopedLock sl(lock);
