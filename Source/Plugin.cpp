@@ -184,19 +184,19 @@ public:
             // Modulation is on the hats only, before the tape send.
             if (modulationMode != 0 && !flangeBuffer.empty()) {
                 const float dryHat = (float)((hatL + hatR) * 0.5);
-                flutterPhase += 2.0 * pi * 0.12 / sampleRate;
+                flutterPhase += 2.0 * pi * (0.03 + modulationRate * modulationRate * 7.0) / sampleRate;
                 if (modulationMode == 1) {
                     const int offset = (int)(sampleRate * (0.002 + 0.004 * (0.5 + 0.5 * std::sin(flutterPhase))));
                     const size_t read = (flangeWrite + flangeBuffer.size() - (size_t)juce::jmin(offset, (int)flangeBuffer.size() - 1)) % flangeBuffer.size();
                     const float wet = flangeBuffer[read];
-                    flangeBuffer[flangeWrite] = dryHat + wet * 0.38f;
+                    flangeBuffer[flangeWrite] = dryHat + wet * modulationFeedback;
                     flangeWrite = (flangeWrite + 1) % flangeBuffer.size();
                     left += wet * modulationDepth * 0.8f;
                     right += wet * modulationDepth * 0.8f;
                 } else {
                     const float coeff = 0.12f + 0.75f * (float)(0.5 + 0.5 * std::sin(flutterPhase));
                     const float wet = -coeff * dryHat + phaseState;
-                    phaseState = dryHat + coeff * wet;
+                    phaseState = dryHat + coeff * wet * (0.5f + modulationFeedback);
                     left += wet * modulationDepth * 0.7f;
                     right += wet * modulationDepth * 0.7f;
                 }
@@ -232,6 +232,10 @@ public:
     void setVariation(float v) { const juce::ScopedLock sl(lock); variation = juce::jlimit(0.0f, 1.0f, v); }
     float getVariation() const { const juce::ScopedLock sl(lock); return variation; }
     void setModulationMode(int mode) { const juce::ScopedLock sl(lock); modulationMode = juce::jlimit(0, 2, mode); }
+    void setModulationRate(float value) { const juce::ScopedLock sl(lock); modulationRate = juce::jlimit(0.0f, 1.0f, value); }
+    void setModulationFeedback(float value) { const juce::ScopedLock sl(lock); modulationFeedback = juce::jlimit(0.0f, 0.85f, value); }
+    float getModulationRate() const { return modulationRate; }
+    float getModulationFeedback() const { return modulationFeedback; }
     void setModulationDepth(float value) { const juce::ScopedLock sl(lock); modulationDepth = juce::jlimit(0.0f, 1.0f, value); }
     int getModulationMode() const { return modulationMode; }
     float getModulationDepth() const { return modulationDepth; }
@@ -379,6 +383,8 @@ public:
         root.setProperty("variation", variation, nullptr);
         root.setProperty("modulationMode", modulationMode, nullptr);
         root.setProperty("modulationDepth", modulationDepth, nullptr);
+        root.setProperty("modulationRate", modulationRate, nullptr);
+        root.setProperty("modulationFeedback", modulationFeedback, nullptr);
         root.setProperty("echoMix", echoMix, nullptr);
         root.setProperty("feedback", feedback, nullptr);
         root.setProperty("age", age, nullptr);
@@ -410,6 +416,8 @@ public:
         variation = (float)tree.getProperty("variation", 0.0);
         modulationMode = (int)tree.getProperty("modulationMode", 0);
         modulationDepth = (float)tree.getProperty("modulationDepth", 0.5);
+        modulationRate = (float)tree.getProperty("modulationRate", 0.35);
+        modulationFeedback = (float)tree.getProperty("modulationFeedback", 0.3);
         echoMix = (float)tree.getProperty("echoMix", 0.3);
         feedback = (float)tree.getProperty("feedback", 0.4);
         age = (float)tree.getProperty("age", 0.5);
@@ -428,6 +436,17 @@ public:
             // Sample paths are restored below by the message thread, never read audio files in processBlock.
             samplePaths[(size_t)t] = lane.getProperty("sample").toString();
         }
+    }
+    bool savePreset(const juce::File& file) {
+        juce::MemoryBlock data;
+        getStateInformation(data);
+        return file.replaceWithData(data.getData(), data.getSize());
+    }
+    bool loadPreset(const juce::File& file) {
+        juce::MemoryBlock data;
+        if (!file.loadFileAsData(data) || data.isEmpty()) return false;
+        setStateInformation(data.getData(), (int)data.getSize());
+        return true;
     }
     juce::AudioProcessorEditor* createEditor() override;
     int styleIndex = 0;
@@ -457,7 +476,7 @@ private:
     size_t nextVoice = 0;
     float copeland = 0.0f, variation = 0.0f, echoMix = 0.3f, feedback = 0.4f, age = 0.5f, wow = 0.2f;
     int delayDivision = 1, modulationMode = 0;
-    float modulationDepth = 0.5f;
+    float modulationDepth = 0.5f, modulationRate = 0.35f, modulationFeedback = 0.3f;
     std::vector<float> flangeBuffer;
     size_t flangeWrite = 0;
     float phaseState = 0.0f;
@@ -530,6 +549,37 @@ public:
         modulation.onChange = [this] { beatProcessor.setModulationMode(modulation.getSelectedId() - 1); };
         setupSlider(modDepth, beatProcessor.getModulationDepth(), 0.0, 1.0,
                     [this](double v) { beatProcessor.setModulationDepth((float)v); });
+        setupSlider(modRate, beatProcessor.getModulationRate(), 0.0, 1.0,
+                    [this](double v) { beatProcessor.setModulationRate((float)v); });
+        setupSlider(modFeedback, beatProcessor.getModulationFeedback(), 0.0, 0.85,
+                    [this](double v) { beatProcessor.setModulationFeedback((float)v); });
+        addAndMakeVisible(saveButton);
+        saveButton.setButtonText("SAVE");
+        saveButton.onClick = [this] {
+            chooser = std::make_unique<juce::FileChooser>("Save BeatForge preset",
+                juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("My Beat.bforge"), "*.bforge");
+            chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                [this](const juce::FileChooser& fc) {
+                    auto file = fc.getResult();
+                    if (file != juce::File()) beatProcessor.savePreset(file.withFileExtension(".bforge"));
+                });
+        };
+        addAndMakeVisible(openButton);
+        openButton.setButtonText("LOAD");
+        openButton.onClick = [this] {
+            chooser = std::make_unique<juce::FileChooser>("Load BeatForge preset", juce::File(), "*.bforge");
+            chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                [this](const juce::FileChooser& fc) {
+                    auto file = fc.getResult();
+                    if (file != juce::File() && beatProcessor.loadPreset(file)) {
+                        style.setSelectedId(beatProcessor.styleIndex + 1, juce::dontSendNotification);
+                        copelandKnob.setValue(beatProcessor.getCopeland(), juce::dontSendNotification);
+                        variationKnob.setValue(beatProcessor.getVariation(), juce::dontSendNotification);
+                        modulation.setSelectedId(beatProcessor.getModulationMode() + 1, juce::dontSendNotification);
+                        refresh();
+                    }
+                });
+        };
         addAndMakeVisible(exportButton);
         exportButton.setButtonText("EXPORT MIDI");
         exportButton.onClick = [this] {
@@ -629,6 +679,10 @@ public:
         scaled(modulationLabel, 805, 68, 160, 23);
         scaled(modulation, 805, 94, 150, 34);
         scaled(modDepth, 975, 89, 72, 43);
+        scaled(modRate, 1040, 89, 72, 43);
+        scaled(modFeedback, 1100, 89, 72, 43);
+        scaled(saveButton, 760, 35, 100, 30);
+        scaled(openButton, 865, 35, 100, 30);
         for (int t = 0; t < tracks; ++t) {
             const int y = 282 + t * 62;
             auto& lane = lanes[(size_t)t];
@@ -687,11 +741,11 @@ private:
     BeatForgeProcessor& beatProcessor;
     int lastDisplayedStep = -1;
     juce::Label title, copelandLabel, variationLabel, echoLabel, modulationLabel;
-    juce::Slider mixKnob, feedbackKnob, ageKnob, wowKnob, modDepth;
+    juce::Slider mixKnob, feedbackKnob, ageKnob, wowKnob, modDepth, modRate, modFeedback;
     juce::ComboBox division, modulation;
     juce::Slider copelandKnob, variationKnob;
     juce::ComboBox style;
-    juce::TextButton generate, exportButton;
+    juce::TextButton generate, exportButton, saveButton, openButton;
     std::array<Lane, tracks> lanes;
     std::unique_ptr<juce::FileChooser> chooser;
 };
