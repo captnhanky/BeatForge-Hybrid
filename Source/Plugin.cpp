@@ -255,60 +255,69 @@ public:
         for (auto& row : pattern) row.fill(false);
         for (auto& row : accents) row.fill(false);
         // Generate a new complete kit groove, not merely a different hat lane.
-        const bool alternate = random.nextBool();
-        const int kickGhost = random.nextInt(steps);
-        const int percussionGhost = random.nextInt(steps);
-        for (int s = 0; s < steps; ++s) {
-            if (styleIndex == 0) { // Trap: half-time snare
-                pattern[0][(size_t)s] = s == 0 || s == 7 || s == 10;
-                pattern[1][(size_t)s] = s == 8;
-                pattern[2][(size_t)s] = s == 15;
-                pattern[4][(size_t)s] = s == 14;
-            } else if (styleIndex == 1) { // House: four on the floor
-                pattern[0][(size_t)s] = s % 4 == 0;
-                pattern[1][(size_t)s] = s == 4 || s == 12;
-                pattern[4][(size_t)s] = s % 4 == 2;
-            } else if (styleIndex == 2) { // Techno: syncopated low-end and toms
-                pattern[0][(size_t)s] = s % 4 == 0 || s == 11;
-                pattern[1][(size_t)s] = s == 12;
-                pattern[2][(size_t)s] = s == 4;
-                pattern[4][(size_t)s] = s == 6 || s == 14;
-                pattern[5][(size_t)s] = s == 7 || s == 15;
-            } else { // Boom bap: broken kick and snare
-                pattern[0][(size_t)s] = s == 0 || s == 6 || s == 10 || s == 15;
-                pattern[1][(size_t)s] = s == 4 || s == 12;
-                pattern[2][(size_t)s] = s == 11;
-                pattern[4][(size_t)s] = s == 15;
+        // Every press generates a fresh, complete kit groove. Preserve a clear
+        // kick anchor and style-specific snare while varying syncopation/density.
+        const int kickShift = random.nextInt(4);
+        const int kickExtra = random.nextInt(16);
+        const int snareShift = random.nextBool() ? 0 : 1;
+        const int hatPhase = random.nextInt(2);
+        const float density = 0.18f + random.nextFloat() * 0.42f;
+        for (int step = 0; step < steps; ++step) {
+            const bool beat = step % 4 == 0;
+            const bool offbeat = step % 4 == 2;
+            if (styleIndex == 0) { // Trap: half-time with skittering kick
+                pattern[0][(size_t)step] = step == 0 || step == kickExtra
+                    || (step == 10 && random.nextBool())
+                    || (step == 7 && random.nextFloat() < density);
+                pattern[1][(size_t)step] = step == 8 || (step == 15 && random.nextFloat() < density * 0.5f);
+                pattern[2][(size_t)step] = step == 12 && random.nextFloat() < density;
+            } else if (styleIndex == 1) { // House: four-on-floor with optional anticipations
+                pattern[0][(size_t)step] = beat || (step == kickExtra && random.nextFloat() < density);
+                pattern[1][(size_t)step] = step == 4 || step == 12;
+                pattern[2][(size_t)step] = (step == 7 || step == 15) && random.nextFloat() < density;
+            } else if (styleIndex == 2) { // Techno: industrial kick, snare and tom syncopation
+                pattern[0][(size_t)step] = beat || (step == kickExtra && random.nextFloat() < density);
+                pattern[1][(size_t)step] = step == 12 || (step == 4 && random.nextBool());
+                pattern[2][(size_t)step] = (step == 3 || step == 11) && random.nextFloat() < density;
+                pattern[5][(size_t)step] = (step == 6 || step == 14 || step == kickShift + 8)
+                                            && random.nextFloat() < density + 0.12f;
+            } else { // Boom bap: deliberately broken kick with a solid backbeat
+                pattern[0][(size_t)step] = step == 0 || step == kickExtra
+                    || (step == 6 + kickShift && random.nextFloat() < 0.85f)
+                    || (step == 14 && random.nextFloat() < density);
+                pattern[1][(size_t)step] = step == 4 + snareShift || step == 12 + snareShift;
+                pattern[2][(size_t)step] = (step == 3 || step == 11 || step == 15)
+                                            && random.nextFloat() < density;
             }
-            // Style-specific controlled variations across the entire kit.
-            if (styleIndex == 0) {
-                if (s == 12 && alternate) pattern[0][(size_t)s] = true;
-                if (s == 14 && alternate) pattern[1][(size_t)s] = true;
-            } else if (styleIndex == 1) {
-                if (s == 10 && alternate) pattern[2][(size_t)s] = true;
-            } else if (styleIndex == 2) {
-                if (s == 3 && alternate) pattern[5][(size_t)s] = true;
-                if (s == 14 && alternate) pattern[1][(size_t)s] = true;
-            } else {
-                if (s == 9 && alternate) pattern[0][(size_t)s] = true;
-                if (s == 3 && alternate) pattern[2][(size_t)s] = true;
-            }
-            if (s == kickGhost && random.nextFloat() < 0.35f) pattern[0][(size_t)s] = true;
-            if (s == percussionGhost && random.nextFloat() < 0.35f) pattern[5][(size_t)s] = true;
-            // Phil Rudd end: eighth-note hats, never sixteenths.
-            pattern[3][(size_t)s] = s % 2 == 0;
-            if (copeland > 0.01f && s % 2 != 0 && random.nextFloat() < copeland * 0.85f)
-                pattern[3][(size_t)s] = true;
-            if (copeland > 0.4f && s % 4 == 2 && random.nextFloat() < copeland * 0.35f)
-                pattern[4][(size_t)s] = true;
-            // At the Copeland extreme, repeat a recognizable displaced phrase,
-            // including an eighth-note gap before the next accent.
+            if (step == 0) pattern[0][0] = true; // never a beat without a downbeat kick
+            if (step == 15 && random.nextFloat() < density * 0.45f)
+                pattern[5][(size_t)step] = true;
+            pattern[3][(size_t)step] = (step % 2 == hatPhase);
+            if (copeland > 0.0f && step % 2 != hatPhase
+                && random.nextFloat() < copeland * 0.8f)
+                pattern[3][(size_t)step] = true;
+            pattern[4][(size_t)step] = offbeat && random.nextFloat() <
+                (styleIndex == 1 ? 0.72f : density * 0.4f);
             if (copeland > 0.85f) {
-                const int phrase = s % 8;
-                pattern[3][(size_t)s] = phrase == 0 || phrase == 1 || phrase == 3 || phrase == 4 || phrase == 7;
+                const int phrase = step % 8;
+                pattern[3][(size_t)step] = phrase == 0 || phrase == 1
+                                         || phrase == 3 || phrase == 4 || phrase == 7;
             }
-            // One hat articulation per step. Open hats win on collisions.
-            if (pattern[4][(size_t)s]) pattern[3][(size_t)s] = false;
+            if (pattern[4][(size_t)step]) pattern[3][(size_t)step] = false;
+            if (random.nextFloat() < density * 0.25f && pattern[0][(size_t)step])
+                accents[0][(size_t)step] = true;
+        }
+    }
+    void regenerateHats() {
+        const juce::ScopedLock sl(lock);
+        for (int step = 0; step < steps; ++step) {
+            bool closed = step % 2 == 0;
+            if (copeland > 0.85f) {
+                const int phrase = step % 8;
+                closed = phrase == 0 || phrase == 1 || phrase == 3 || phrase == 4 || phrase == 7;
+            } else if (step % 2 != 0 && random.nextFloat() < copeland * 0.8f)
+                closed = true;
+            pattern[3][(size_t)step] = closed && !pattern[4][(size_t)step];
         }
     }
     void toggle(int track, int step) {
@@ -488,7 +497,8 @@ public:
         copelandKnob.setValue(beatProcessor.getCopeland(), juce::dontSendNotification);
         copelandKnob.onValueChange = [this] {
             beatProcessor.setCopeland((float)copelandKnob.getValue());
-            beatProcessor.generate(style.getSelectedId() - 1);
+            // Hat DNA must not rewrite the kick, snare, clap or tom patterns.
+            beatProcessor.regenerateHats();
             refresh();
         };
         addAndMakeVisible(variationLabel);
