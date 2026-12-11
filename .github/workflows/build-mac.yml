@@ -22,6 +22,10 @@ jobs:
           test -n "$VST3"
           mkdir -p pkgroot/Library/Audio/Plug-Ins/VST3
           ditto "$VST3" pkgroot/Library/Audio/Plug-Ins/VST3/BeatForge.vst3
+          # JUCE's VST3 manifest may be written after the original bundle signature.
+          # Re-sign the final bundle after all resources have been generated/copied.
+          codesign --force --deep --sign - pkgroot/Library/Audio/Plug-Ins/VST3/BeatForge.vst3
+          codesign --verify --deep --strict --verbose=2 pkgroot/Library/Audio/Plug-Ins/VST3/BeatForge.vst3
           pkgbuild --root pkgroot --identifier com.captnhanky.beatforge --version 0.1.0 --install-location / BeatForge_Universal.pkg
       - uses: actions/upload-artifact@v4
         with:
