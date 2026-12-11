@@ -91,7 +91,11 @@ public:
                         if (on) {
                             trigger(t);
                             midi.addEvent(juce::MidiMessage::noteOn(10, notes[(size_t)t], (juce::uint8)110), i);
-                            pendingNoteOffs.push_back({t, juce::jmax(1, (int)(sampleRate * 0.065)) + i - out.getNumSamples()});
+                            const int offAt = i + juce::jmax(1, (int)(sampleRate * 0.065));
+                            if (offAt < out.getNumSamples())
+                                midi.addEvent(juce::MidiMessage::noteOff(10, notes[(size_t)t]), offAt);
+                            else
+                                pendingNoteOffs.push_back({t, offAt - out.getNumSamples()});
                         }
                     }
                 }
@@ -323,14 +327,14 @@ private:
     juce::AudioFormatManager formats;
 };
 
-class BeatForgeEditor final : public juce::AudioProcessorEditor {
+class BeatForgeEditor final : public juce::AudioProcessorEditor, public juce::FileDragAndDropTarget {
 public:
     explicit BeatForgeEditor(BeatForgeProcessor& p) : juce::AudioProcessorEditor(p), beatProcessor(p) {
-        setSize(980, 585);
+        setSize(1200, 720);
         addAndMakeVisible(title);
-        title.setText("BEATFORGE HYBRID", juce::dontSendNotification);
-        title.setFont(juce::Font(juce::FontOptions(27.0f, juce::Font::bold)));
-        title.setColour(juce::Label::textColourId, juce::Colours::orange);
+        title.setText("BEATFORGE  /  HYBRID RHYTHM LAB", juce::dontSendNotification);
+        title.setFont(juce::Font(juce::FontOptions(25.0f, juce::Font::bold)));
+        title.setColour(juce::Label::textColourId, juce::Colour(0xffdfb777));
         addAndMakeVisible(style);
         style.addItemList({"Trap", "House", "Techno", "Boom Bap"}, 1);
         style.setSelectedId(beatProcessor.styleIndex + 1, juce::dontSendNotification);
@@ -339,8 +343,8 @@ public:
         generate.setButtonText("GENERATE");
         generate.onClick = [this] { beatProcessor.generate(style.getSelectedId() - 1); refresh(); };
         addAndMakeVisible(copelandLabel);
-        copelandLabel.setText("PHIL RUDD  ←  HAT GROOVE  →  STEWART COPELAND", juce::dontSendNotification);
-        copelandLabel.setColour(juce::Label::textColourId, juce::Colours::orange);
+        copelandLabel.setText("HAT DNA  /  RUDD  -  COPELAND", juce::dontSendNotification);
+        copelandLabel.setColour(juce::Label::textColourId, juce::Colour(0xffdfb777));
         addAndMakeVisible(copelandKnob);
         copelandKnob.setSliderStyle(juce::Slider::LinearHorizontal);
         copelandKnob.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
@@ -348,16 +352,23 @@ public:
         copelandKnob.setValue(beatProcessor.getCopeland(), juce::dontSendNotification);
         copelandKnob.onValueChange = [this] {
             beatProcessor.setCopeland((float)copelandKnob.getValue());
-            beatProcessor.setEchoMix((float)(0.05 + copelandKnob.getValue() * 0.45));
-            beatProcessor.setEchoFeedback((float)(0.15 + copelandKnob.getValue() * 0.45));
             beatProcessor.generate(style.getSelectedId() - 1);
             refresh();
         };
+        addAndMakeVisible(variationLabel);
+        variationLabel.setText("HAT MOTION  /  LIVE VARIATION", juce::dontSendNotification);
+        variationLabel.setColour(juce::Label::textColourId, juce::Colour(0xffdfb777));
+        addAndMakeVisible(variationKnob);
+        variationKnob.setSliderStyle(juce::Slider::LinearHorizontal);
+        variationKnob.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+        variationKnob.setRange(0.0, 1.0, 0.01);
+        variationKnob.setValue(beatProcessor.getVariation(), juce::dontSendNotification);
+        variationKnob.onValueChange = [this] { beatProcessor.setVariation((float)variationKnob.getValue()); };
         addAndMakeVisible(echoLabel);
-        echoLabel.setText("HAT TAPE ECHO", juce::dontSendNotification);
-        echoLabel.setColour(juce::Label::textColourId, juce::Colours::orange);
+        echoLabel.setText("MAGNETIC ECHO  /  HATS ONLY", juce::dontSendNotification);
+        echoLabel.setColour(juce::Label::textColourId, juce::Colour(0xffdfb777));
         setupSlider(mixKnob, 0.3, 0.0, 1.0, [this](double v){ beatProcessor.setEchoMix((float)v); });
-        setupSlider(feedbackKnob, 0.4, 0.0, 0.85, [this](double v){ beatProcessor.setEchoFeedback((float)v); });
+        setupSlider(feedbackKnob, 0.4, 0.0, 0.97, [this](double v){ beatProcessor.setEchoFeedback((float)v); });
         setupSlider(ageKnob, 0.5, 0.0, 1.0, [this](double v){ beatProcessor.setEchoAge((float)v); });
         setupSlider(wowKnob, 0.2, 0.0, 1.0, [this](double v){ beatProcessor.setEchoWow((float)v); });
         addAndMakeVisible(division);
@@ -377,7 +388,7 @@ public:
             lane.name.setText(names[(size_t)t], juce::dontSendNotification);
             lane.name.setColour(juce::Label::textColourId, juce::Colours::white);
             addAndMakeVisible(lane.load);
-            lane.load.setButtonText("LOAD");
+            lane.load.setButtonText("DROP / LOAD");
             lane.load.onClick = [this, t] {
                 chooser = std::make_unique<juce::FileChooser>("Load WAV or AIFF", juce::File(), "*.wav;*.aif;*.aiff");
                 chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -395,41 +406,67 @@ public:
         }
         refresh();
     }
+    bool isInterestedInFileDrag(const juce::StringArray& files) override {
+        for (auto& f : files)
+            if (f.endsWithIgnoreCase(".wav") || f.endsWithIgnoreCase(".aif") || f.endsWithIgnoreCase(".aiff"))
+                return true;
+        return false;
+    }
+    void filesDropped(const juce::StringArray& files, int x, int y) override {
+        juce::ignoreUnused(x);
+        const int t = (y - 270) / 62;
+        if (y >= 270 && t >= 0 && t < tracks && !files.isEmpty())
+            beatProcessor.loadSample(t, juce::File(files[0]));
+    }
     void paint(juce::Graphics& g) override {
-        g.fillAll(juce::Colour(0xff171b24));
-        g.setColour(juce::Colours::grey);
+        const auto charcoal = juce::Colour(0xff252720);
+        const auto brass = juce::Colour(0xffd7b478);
+        const auto ivory = juce::Colour(0xffe6dcc5);
+        g.fillAll(charcoal);
+        g.setColour(juce::Colour(0xff35382f));
+        g.fillRoundedRectangle(15.0f, 14.0f, 1170.0f, 690.0f, 12.0f);
+        g.setColour(brass);
+        g.drawRoundedRectangle(15.0f, 14.0f, 1170.0f, 690.0f, 12.0f, 1.5f);
         g.setFont(12.0f);
-        g.drawText("VOL", 764, 92, 48, 20, juce::Justification::centred);
-        g.drawText("DECAY", 820, 92, 58, 20, juce::Justification::centred);
-        g.drawText("PAN", 886, 92, 48, 20, juce::Justification::centred);
-        g.drawText("MIX", 350, 78, 45, 20, juce::Justification::centred);
-        g.drawText("FEEDBACK", 408, 78, 75, 20, juce::Justification::centred);
-        g.drawText("AGE", 492, 78, 45, 20, juce::Justification::centred);
-        g.drawText("WOW", 550, 78, 45, 20, juce::Justification::centred);
-        g.drawText("Press play in Ableton. Load WAV/AIFF or use built-in drums. Tape echo processes hats only.", 22, 535, 920, 25, juce::Justification::left);
+        g.drawText("ANALOG RHYTHM SYSTEM  /  MODEL BF-76", 745, 27, 420, 22, juce::Justification::centredRight);
+        g.setColour(juce::Colour(0xff161a18));
+        g.fillRoundedRectangle(28.0f, 132.0f, 1144.0f, 120.0f, 7.0f);
+        g.setColour(brass);
+        g.drawText("TAPE MIX", 780, 153, 80, 20, juce::Justification::centred);
+        g.drawText("REPEATS", 875, 153, 80, 20, juce::Justification::centred);
+        g.drawText("AGE", 970, 153, 80, 20, juce::Justification::centred);
+        g.drawText("WOW", 1065, 153, 80, 20, juce::Justification::centred);
+        g.drawText("LEVEL", 960, 262, 65, 20, juce::Justification::centred);
+        g.drawText("DECAY", 1030, 262, 65, 20, juce::Justification::centred);
+        g.drawText("PAN", 1100, 262, 65, 20, juce::Justification::centred);
+        g.setColour(ivory);
+        g.drawText("DROP WAV / AIFF ON A LANE  |  LIVE MIDI OUT: CHANNEL 10  |  SYNC: HOST", 35, 665, 1120, 23, juce::Justification::left);
     }
     void resized() override {
-        title.setBounds(22, 18, 330, 45);
-        copelandLabel.setBounds(20, 67, 315, 22);
-        copelandKnob.setBounds(20, 91, 310, 28);
-        echoLabel.setBounds(232, 72, 120, 28);
-        mixKnob.setBounds(350, 98, 45, 32);
-        feedbackKnob.setBounds(424, 98, 45, 32);
-        ageKnob.setBounds(492, 98, 45, 32);
-        wowKnob.setBounds(550, 98, 45, 32);
-        division.setBounds(610, 85, 125, 28);
-        style.setBounds(430, 25, 145, 30);
-        generate.setBounds(595, 25, 150, 30);
-        exportButton.setBounds(765, 25, 175, 30);
+        title.setBounds(38, 29, 690, 45);
+        style.setBounds(36, 82, 155, 32);
+        generate.setBounds(206, 82, 155, 32);
+        exportButton.setBounds(376, 82, 180, 32);
+        copelandLabel.setBounds(37, 145, 355, 23);
+        copelandKnob.setBounds(38, 180, 345, 32);
+        variationLabel.setBounds(408, 145, 330, 23);
+        variationKnob.setBounds(409, 180, 327, 32);
+        echoLabel.setBounds(783, 128, 365, 23);
+        mixKnob.setBounds(795, 178, 52, 52);
+        feedbackKnob.setBounds(890, 178, 52, 52);
+        ageKnob.setBounds(985, 178, 52, 52);
+        wowKnob.setBounds(1080, 178, 52, 52);
+        division.setBounds(592, 82, 160, 32);
         for (int t = 0; t < tracks; ++t) {
-            const int y = 154 + t * 58;
+            const int y = 282 + t * 62;
             auto& lane = lanes[(size_t)t];
-            lane.name.setBounds(20, y, 92, 32);
-            for (int s = 0; s < steps; ++s) lane.buttons[(size_t)s].setBounds(118 + s * 38, y + 3, 32, 29);
-            lane.volume.setBounds(756, y, 56, 32);
-            lane.decay.setBounds(816, y, 56, 32);
-            lane.pan.setBounds(876, y, 56, 32);
-            lane.load.setBounds(936, y, 42, 30);
+            lane.name.setBounds(36, y, 108, 34);
+            for (int step = 0; step < steps; ++step)
+                lane.buttons[(size_t)step].setBounds(150 + step * 43, y + 2, 37, 32);
+            lane.volume.setBounds(961, y, 54, 35);
+            lane.decay.setBounds(1031, y, 54, 35);
+            lane.pan.setBounds(1101, y, 54, 35);
+            lane.load.setBounds(840, y, 113, 34);
         }
     }
 private:
@@ -451,16 +488,16 @@ private:
         for (int t = 0; t < tracks; ++t) for (int s = 0; s < steps; ++s) {
             auto& b = lanes[(size_t)t].buttons[(size_t)s];
             bool on = beatProcessor.getStep(t, s);
-            b.setButtonText(on ? "●" : "·");
-            b.setColour(juce::TextButton::buttonColourId, on ? juce::Colour(0xffe98a38) : juce::Colour(0xff343b48));
-            b.setColour(juce::TextButton::textColourOffId, on ? juce::Colours::black : juce::Colours::lightgrey);
+            b.setButtonText(on ? "X" : "");
+            b.setColour(juce::TextButton::buttonColourId, on ? juce::Colour(0xffb87342) : juce::Colour(0xff4c5148));
+            b.setColour(juce::TextButton::textColourOffId, on ? juce::Colour(0xfff0e2bd) : juce::Colour(0xffc7c3b4));
         }
     }
     BeatForgeProcessor& beatProcessor;
-    juce::Label title, copelandLabel, echoLabel;
+    juce::Label title, copelandLabel, variationLabel, echoLabel;
     juce::Slider mixKnob, feedbackKnob, ageKnob, wowKnob;
     juce::ComboBox division;
-    juce::Slider copelandKnob;
+    juce::Slider copelandKnob, variationKnob;
     juce::ComboBox style;
     juce::TextButton generate, exportButton;
     std::array<Lane, tracks> lanes;
