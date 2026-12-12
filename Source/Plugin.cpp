@@ -81,9 +81,13 @@ public:
             // Three independent dynamics controls. Randomness is sampled per hit
             // and applied to both the internal voice and the outgoing MIDI velocity.
             const float randomSigned = random.nextFloat() * 2.0f - 1.0f;
+            // All three knobs at zero = identical velocity for every hit,
+            // regardless of the accent markers or generated hat ornaments.
+            // Accent Level is an ADDITIONAL boost, not an absolute level.
+            const float base = 1.0f;
             const float velocity = accent
-                ? accentLevel * (1.0f + randomSigned * accentVariation)
-                : 0.78f * (1.0f + randomSigned * normalVariation);
+                ? base * (1.0f + accentLevel) * (1.0f + randomSigned * accentVariation)
+                : base * (1.0f + randomSigned * normalVariation);
             const float gain = juce::jlimit(0.08f, 1.6f, velocity);
             trigger(t, gain);
             const int midiVelocity = juce::jlimit(1, 127, juce::roundToInt(gain * 100.0f));
@@ -238,7 +242,7 @@ public:
     void setCopeland(float amount) { const juce::ScopedLock sl(lock); copeland = juce::jlimit(0.0f, 1.0f, amount); }
     float getCopeland() const { const juce::ScopedLock sl(lock); return copeland; }
     void setNormalVariation(float v) { const juce::ScopedLock sl(lock); normalVariation = juce::jlimit(0.0f, 1.0f, v); }
-    void setAccentLevel(float v) { const juce::ScopedLock sl(lock); accentLevel = juce::jlimit(0.3f, 1.6f, v); }
+    void setAccentLevel(float v) { const juce::ScopedLock sl(lock); accentLevel = juce::jlimit(0.0f, 0.6f, v); }
     void setAccentVariation(float v) { const juce::ScopedLock sl(lock); accentVariation = juce::jlimit(0.0f, 1.0f, v); }
     float getNormalVariation() const { const juce::ScopedLock sl(lock); return normalVariation; }
     float getAccentLevel() const { const juce::ScopedLock sl(lock); return accentLevel; }
@@ -378,7 +382,13 @@ public:
             const juce::ScopedLock sl(lock);
             for (int t = 0; t < tracks; ++t) for (int s = 0; s < steps; ++s) if (pattern[(size_t)t][(size_t)s]) {
                 const double tick = s * 120.0;
-                seq.addEvent(juce::MidiMessage::noteOn(10, notes[(size_t)t], (juce::uint8)110), tick);
+                const bool accent = accents[(size_t)t][(size_t)s];
+                const float signedRandom = random.nextFloat() * 2.0f - 1.0f;
+                const float velocity = accent
+                    ? (1.0f + accentLevel) * (1.0f + signedRandom * accentVariation)
+                    : (1.0f + signedRandom * normalVariation);
+                const auto midiVelocity = (juce::uint8)juce::jlimit(1, 127, juce::roundToInt(velocity * 100.0f));
+                seq.addEvent(juce::MidiMessage::noteOn(10, notes[(size_t)t], midiVelocity), tick);
                 seq.addEvent(juce::MidiMessage::noteOff(10, notes[(size_t)t]), tick + 60.0);
             }
         }
@@ -432,7 +442,7 @@ public:
         copeland = (float)tree.getProperty("copeland", 0.0);
         variation = (float)tree.getProperty("variation", 0.0);
         normalVariation = juce::jlimit(0.0f, 1.0f, (float)tree.getProperty("normalVariation", 0.0));
-        accentLevel = juce::jlimit(0.3f, 1.6f, (float)tree.getProperty("accentLevel", 1.25));
+        accentLevel = juce::jlimit(0.0f, 0.6f, (float)tree.getProperty("accentLevel", 0.0));
         accentVariation = juce::jlimit(0.0f, 1.0f, (float)tree.getProperty("accentVariation", 0.0));
         modulationMode = (int)tree.getProperty("modulationMode", 0);
         modulationDepth = (float)tree.getProperty("modulationDepth", 0.5);
@@ -494,7 +504,7 @@ private:
     std::array<juce::String, tracks> samplePaths;
     std::array<Voice, 32> voices {};
     size_t nextVoice = 0;
-    float normalVariation = 0.0f, accentLevel = 1.25f, accentVariation = 0.0f;
+    float normalVariation = 0.0f, accentLevel = 0.0f, accentVariation = 0.0f;
     float copeland = 0.0f, variation = 0.0f, echoMix = 0.3f, feedback = 0.4f, age = 0.5f, wow = 0.2f;
     int delayDivision = 1, modulationMode = 0;
     float modulationDepth = 0.5f, modulationRate = 0.35f, modulationFeedback = 0.3f;
@@ -555,7 +565,7 @@ public:
         dynamicsLabel.setColour(juce::Label::textColourId, juce::Colour(0xffdfb777));
         setupSlider(normalDynamicsKnob, beatProcessor.getNormalVariation(), 0.0, 1.0,
                     [this](double v) { beatProcessor.setNormalVariation((float)v); });
-        setupSlider(accentLevelKnob, beatProcessor.getAccentLevel(), 0.3, 1.6,
+        setupSlider(accentLevelKnob, beatProcessor.getAccentLevel(), 0.0, 0.6,
                     [this](double v) { beatProcessor.setAccentLevel((float)v); });
         setupSlider(accentDynamicsKnob, beatProcessor.getAccentVariation(), 0.0, 1.0,
                     [this](double v) { beatProcessor.setAccentVariation((float)v); });
